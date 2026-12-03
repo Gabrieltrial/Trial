@@ -300,6 +300,13 @@
     color: var(--muted);
   }
 
+  .key-day {
+    display: flex; flex-direction: column; gap: 3px; margin-bottom: 14px; padding: 10px 12px;
+    border: 1px solid rgba(240,201,135,.35); border-radius: 12px; background: rgba(240,201,135,.07);
+  }
+  .key-day-name { font-size: 1.5rem; font-weight: 800; color: var(--accent); }
+  .key-day-sub { font-size: .78rem; color: var(--muted); }
+
   .midi-slider input { flex: 1 1 auto; min-width: 0; accent-color: var(--accent-strong); cursor: pointer; }
 
   .midi-slider output {
@@ -319,6 +326,12 @@
   <div class="layout">
   <main>
     <div class="panel">
+      <div class="key-day" id="keyDay" aria-live="polite">
+        <div class="chord-label">Key of the day</div>
+        <div class="key-day-name" id="keyDayName"></div>
+        <div class="key-day-sub" id="keyDaySig"></div>
+        <div class="key-day-sub" id="keyDayInstr"></div>
+      </div>
       <div class="display-face">
         <div class="chord-label">Now playing</div>
         <div class="chord-name" id="chordName">—</div>
@@ -340,7 +353,7 @@
   </main>
 
     <aside class="panel patterns-panel">
-      <div class="chord-label">Style (tap to choose, or leave on Random)</div>
+      <div class="chord-label">Style (tap to choose; starts on the key of the day)</div>
       <div class="pattern-list" id="patternList"></div>
     </aside>
   </div>
@@ -626,7 +639,35 @@
       const LOOKAHEAD_MS = 25;
       const SCHEDULE_AHEAD_S = 0.12;
 
-      let selectedStyleIndex = -1; // -1 = Random
+      let selectedStyleIndex = -2; // -2 = one chord in the key of the day, -1 = Random
+
+      const KEYS_MAJOR = [
+        { name: "C", pc: 0, acc: 0 }, { name: "G", pc: 7, acc: 1 }, { name: "D", pc: 2, acc: 2 },
+        { name: "A", pc: 9, acc: 3 }, { name: "E", pc: 4, acc: 4 }, { name: "B", pc: 11, acc: 5 },
+        { name: "F\u266f", pc: 6, acc: 6 }, { name: "C\u266f", pc: 1, acc: 7 },
+        { name: "F", pc: 5, acc: -1 }, { name: "B\u266d", pc: 10, acc: -2 }, { name: "E\u266d", pc: 3, acc: -3 },
+        { name: "A\u266d", pc: 8, acc: -4 }, { name: "D\u266d", pc: 1, acc: -5 }, { name: "G\u266d", pc: 6, acc: -6 },
+        { name: "C\u266d", pc: 11, acc: -7 }
+      ];
+      const SHARP_ORDER = ["F", "C", "G", "D", "A", "E", "B"];
+      const FLAT_ORDER = ["B", "E", "A", "D", "G", "C", "F"];
+
+      // One key per day, drawn at random the first time the program opens that day;
+      // keys with more accidentals are more likely (weight = accidentals + 1).
+      function keyOfTheDay() {
+        const d = new Date();
+        const today = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+        try {
+          const saved = JSON.parse(localStorage.getItem("keyOfTheDay"));
+          if (saved && saved.date === today && KEYS_MAJOR[saved.index]) return KEYS_MAJOR[saved.index];
+        } catch (e) {}
+        const weights = KEYS_MAJOR.map(k => Math.abs(k.acc) + 1);
+        let r = Math.random() * weights.reduce((a, b) => a + b, 0), index = 0;
+        while (r >= weights[index]) { r -= weights[index]; index++; }
+        try { localStorage.setItem("keyOfTheDay", JSON.stringify({ date: today, index })); } catch (e) {}
+        return KEYS_MAJOR[index];
+      }
+      const dayKey = keyOfTheDay();
       let styleChangePending = false;
       let midiEnabled = false;
       let midiOutput = null;
@@ -1270,15 +1311,25 @@
         return progression.cells.map(cell => ({
           rootPitchClass: (root + cell.degree + 120) % 12,
           quality: cell.quality,
-          bars: cell.bars
+          bars: cell.bars,
+          spelled: !!progression.keyOfDay
         }));
       }
 
+      let lastOneChordGroove = null;
       function pickProgression() {
-        const progression = selectedStyleIndex >= 0
-          ? PROGRESSIONS[selectedStyleIndex]
-          : PROGRESSIONS[Math.floor(Math.random() * PROGRESSIONS.length)];
-        const root = Math.floor(Math.random() * 12);
+        let progression, root;
+        if (selectedStyleIndex === -2) {
+          const pool = Object.keys(GROOVES).filter(g => g !== lastOneChordGroove);
+          lastOneChordGroove = pool[Math.floor(Math.random() * pool.length)];
+          progression = { name: "One chord, key of the day", keyOfDay: true, groove: lastOneChordGroove, cells: [{ degree: 0, quality: "maj9", bars: 4 }] };
+          root = dayKey.pc;
+        } else {
+          progression = selectedStyleIndex >= 0
+            ? PROGRESSIONS[selectedStyleIndex]
+            : PROGRESSIONS[Math.floor(Math.random() * PROGRESSIONS.length)];
+          root = Math.floor(Math.random() * 12);
+        }
         const groove = GROOVES[progression.groove];
         const bassLine = BASS_LINES[progression.groove];
         const drumProfile = DRUM_PROFILES[progression.groove];
@@ -1301,7 +1352,8 @@
 
       function chordSymbolFor(cell) {
         const writtenPitchClass = (cell.rootPitchClass + instruments[instrumentIndex].writtenOffset) % 12;
-        return `${noteNameFor(writtenPitchClass)}${QUALITIES[cell.quality].symbol}`;
+        const rootName = cell.spelled ? majorKeyName(writtenPitchClass) : noteNameFor(writtenPitchClass);
+        return `${rootName}${QUALITIES[cell.quality].symbol}`;
       }
 
       // The whole pattern on one horizontal line, with the chord currently
@@ -1338,8 +1390,26 @@
         }
       }
 
+      function majorKeyName(pc) {
+        return KEYS_MAJOR.filter(k => k.pc === ((pc % 12) + 12) % 12)
+          .sort((x, y) => Math.abs(x.acc) - Math.abs(y.acc))[0].name;
+      }
+
+      function renderKeyOfTheDay() {
+        const flats = dayKey.acc < 0, count = Math.abs(dayKey.acc);
+        const letters = (flats ? FLAT_ORDER : SHARP_ORDER).slice(0, count).map(l => l + (flats ? "\u266d" : "\u266f"));
+        const written = offset => majorKeyName(dayKey.pc + offset);
+        document.querySelector("#keyDayName").textContent = `${dayKey.name} major`;
+        document.querySelector("#keyDaySig").textContent = count
+          ? `${count} ${flats ? "flat" : "sharp"}${count > 1 ? "s" : ""}: ${letters.join(" ")}`
+          : "No sharps or flats";
+        const w = instruments[instrumentIndex];
+        document.querySelector("#keyDayInstr").textContent = `Written for ${w.label} instruments: ${w.writtenOffset ? written(w.writtenOffset) + " major" : "same as concert"}`;
+      }
+
       function cycleInstrument() {
         instrumentIndex = (instrumentIndex + 1) % instruments.length;
+        renderKeyOfTheDay();
         instrumentButton.textContent = `Instrument: ${instruments[instrumentIndex].label}`;
         if (running && activeProgression) {
           lastDisplayedChord = "";
@@ -2515,9 +2585,16 @@
       function renderPatternList() {
         patternListEl.innerHTML = "";
 
+        const dayButton = document.createElement("button");
+        dayButton.type = "button";
+        dayButton.className = "pattern-item selected";
+        dayButton.textContent = "One chord \u2014 key of the day";
+        dayButton.dataset.index = "-2";
+        patternListEl.appendChild(dayButton);
+
         const randomButton = document.createElement("button");
         randomButton.type = "button";
-        randomButton.className = "pattern-item selected";
+        randomButton.className = "pattern-item";
         randomButton.textContent = "Random";
         randomButton.dataset.index = "-1";
         patternListEl.appendChild(randomButton);
@@ -2557,6 +2634,7 @@
       window.addEventListener("beforeunload", () => { if (running) stop(); });
       buildMidiConfPanel();
       renderPatternList();
+      renderKeyOfTheDay();
     })();
   </script>
 </body>

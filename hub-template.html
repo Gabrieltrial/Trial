@@ -310,7 +310,7 @@ function fromHash() {
 addEventListener('hashchange', fromHash);
 if (!fromHash()) {
   if (store.get('hub-tuner', false)) setTuner(true);
-  show(store.get('hub-current', null));
+  show(MAIN[0].id);
 }
 </script>
 </body>
