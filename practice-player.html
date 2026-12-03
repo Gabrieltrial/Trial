@@ -31,6 +31,23 @@ h1{font-size:18px;margin:0 6px 0 0;font-weight:650;white-space:nowrap}
 #tracks{max-width:300px;min-width:0}
 #tracks[hidden]{display:none}
 #q{width:min(360px,32vw)}
+#lanes{flex:none;display:flex;flex-direction:column;gap:4px}
+#lanes .lanebar{display:flex;gap:8px;align-items:center;font-size:12.5px;flex-wrap:wrap}
+#lanes .lanebar .spacer{flex:1}
+#lanes .metro{display:flex;gap:5px;align-items:center;white-space:nowrap}
+#metroBpm{width:64px}
+#metroVol{width:80px;accent-color:var(--accent2)}
+#laneList{display:flex;flex-direction:column;gap:3px;position:relative}
+.lane{position:relative;height:44px;border-radius:8px;overflow:hidden;border:1px solid var(--line);background:#101216}
+.lane canvas{position:absolute;inset:0;width:100%;height:100%}
+.lane .lctl{position:absolute;left:4px;top:3px;display:flex;gap:3px;align-items:center;background:rgba(16,18,22,.78);border-radius:6px;padding:1px 4px;font-size:11.5px;max-width:60%}
+.lane .lctl b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px;font-weight:600}
+.lane .lctl button{padding:0 5px;height:18px;font-size:11px;border-radius:4px}
+.lane .lctl button.on{background:#c0392b;border-color:#c0392b;color:#fff}
+.lane .lctl input{width:60px;height:12px;accent-color:var(--accent2)}
+.lane.muted canvas{opacity:.35}
+.lane .ph{position:absolute;top:0;bottom:0;width:2px;background:#fff;pointer-events:none}
+.addmenu{position:absolute;z-index:30;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:6px;display:flex;gap:6px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
 #recBtn{color:#ff6b6b;font-weight:700;white-space:nowrap}
 #recBtn.on{background:#c0392b;border-color:#c0392b;color:#fff}
 #recIn{max-width:190px}
@@ -136,6 +153,20 @@ output{font-variant-numeric:tabular-nums;min-width:58px;text-align:right}
 <div id="status"></div>
 
 <div id="wavewrap"><canvas id="wave"></canvas></div>
+<div id="lanes">
+  <div class="lanebar">
+    <button id="addLane" title="Add a track under the song: record it or open a file">＋ Track</button>
+    <input type="file" id="laneFile" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac" hidden>
+    <span class="spacer"></span>
+    <label class="metro" title="Click on every beat of the song (follows speed and loops)"><input type="checkbox" id="metroOn"> Metronome</label>
+    <input type="number" id="metroBpm" min="30" max="300" step="0.1" title="Tempo of the song (detected; you can change it)">
+    <span class="muted">BPM</span>
+    <button id="metroEarly" class="mini" title="Beats 10 ms earlier">◂</button><button id="metroLate" class="mini" title="Beats 10 ms later">▸</button>
+    <button id="metroDetect" class="mini" title="Detect the tempo again">↻</button>
+    <input type="range" id="metroVol" min="0" max="1" step="0.01" value="0.6" title="Metronome volume">
+  </div>
+  <div id="laneList"></div>
+</div>
 
 <div class="transport">
   <button id="toStart" title="Back to start">⏮</button>
@@ -1622,6 +1653,17 @@ function applyMix() {
   } else {
     L = X0.slice(); if (X1) R = X1.slice();
   }
+  // extra tracks and the metronome clicks are mixed in, so they follow speed, transposition and loops
+  if (t.lanes && t.lanes.some(l => !l.mute) || (t.metro && t.metro.on)) {
+    if (!R) R = L.slice();
+    for (const ln of t.lanes || []) {
+      if (ln.mute) continue;
+      const o = Math.round(ln.offset * t.buffer.sampleRate), g = ln.gain;
+      const lr = ln.R || ln.L;
+      for (let i = Math.max(0, -o); i < ln.L.length && o + i < L.length; i++) { L[o + i] += g * ln.L[i]; R[o + i] += g * lr[i]; }
+    }
+    if (t.metro && t.metro.on) addClicks(L, R, t.buffer.sampleRate, t.metro);
+  }
   post({ type: 'swap', L, R }, R ? [L.buffer, R.buffer] : [L.buffer]);
 }
 function syncSax() {
@@ -1780,6 +1822,7 @@ function activateTrack(t) {
   applyParams();
   restoreLoops(); computePeaks(); refreshTray(); refreshInfo(); refreshUI();
   syncSax(); renderPl();
+  loadLanes(t);
 }
 
 async function loadArrayBuffer(ab, name, activate = true, extra = null) {
@@ -2419,6 +2462,8 @@ function draw() {
     g.fillText(String(i + 1), x0 + 6 * dpr, 2 * dpr);
   });
   const px = curSec / dur * w; g.fillStyle = '#fff'; g.fillRect(px - 1, 0, 2 * Math.max(1, dpr * 0.8), h);
+  const lph = document.querySelectorAll('#laneList .ph');
+  lph.forEach(e => { e.style.left = (curSec / dur * 100) + '%'; });
 }
 const xToSec = ev => { const r = canvas.getBoundingClientRect(); return clamp((ev.clientX - r.left) / r.width, 0, 1) * (audio ? audio.duration : 0); };
 canvas.addEventListener('pointerdown', ev => { if (audio) seekClick(xToSec(ev)); });
@@ -2992,7 +3037,10 @@ async function startRecording() {
     const lc = new (window.AudioContext || window.webkitAudioContext)(), an = lc.createAnalyser();
     an.fftSize = 1024; lc.createMediaStreamSource(stream).connect(an);
     const buf = new Float32Array(an.fftSize);
-    rec = { mr, stream, chunks, lc, an, buf, t0: Date.now(), label: (recInputs.find(d => d.deviceId === deviceId) || {}).label || 'microphone', mime: mr.mimeType || mime };
+    const songAt = audio ? curSec : 0;
+    const latency = ctx ? (ctx.outputLatency || 0) + (ctx.baseLatency || 0) + 0.01 : 0.02;
+    rec = { song: audio || null, songAt, wasPlaying: playing, speed: (typeof mode === 'number') ? loops[mode].speed : mainSpeed, pitch: pitchRatio(), latency,
+      mr, stream, chunks, lc, an, buf, t0: Date.now(), label: (recInputs.find(d => d.deviceId === deviceId) || {}).label || 'microphone', mime: mr.mimeType || mime };
     mr.start(1000);
     $('#recBtn').classList.add('on'); $('#recLevel').hidden = false; $('#recIn').disabled = true;
     const tick = () => {
@@ -3005,7 +3053,7 @@ async function startRecording() {
       rec.raf = requestAnimationFrame(tick);
     };
     tick();
-    setStatus('Recording from ' + rec.label + (playing ? ' (use headphones so the track is not recorded too)' : '') + '. Press ■ to stop.');
+    setStatus('Recording from ' + rec.label + (audio ? ' into a new track under the song' : '') + (playing ? ' (use headphones so the song is not recorded too)' : '') + '. Press ■ to stop.');
   } catch (e) {
     setStatus(e && e.name === 'NotAllowedError' ? 'The microphone is blocked: allow it in the browser to record.' : 'Could not start recording: ' + (e.message || e.name), true);
     stopRecordingUi();
@@ -3027,12 +3075,223 @@ function stopRecording() {
     if (!blob.size) { setStatus('Nothing was recorded.', true); return; }
     const d = new Date(), name = 'Recording ' + d.toISOString().slice(0, 10) + ' ' + String(d.getHours()).padStart(2, '0') + '.' + String(d.getMinutes()).padStart(2, '0');
     setStatus('Preparing the recording…');
+    if (r.song && r.song === audio) { await addRecordedLane(r, await blob.arrayBuffer(), name); return; }
     const t = await loadArrayBuffer(await blob.arrayBuffer(), name, true);
     if (t) setStatus('Recorded ' + fmt(t.duration) + ' from ' + r.label + '. It is now the current track: slow it down, loop it, add it to a list or save it as MP3.');
   };
   r.mr.stop();
 }
 $('#recBtn').onclick = () => { if (rec) stopRecording(); else startRecording(); };
+
+// ---------- extra tracks under the song ----------
+const laneKey = t => 'lanes|' + t.name + '|' + t.duration.toFixed(1);
+let laneSaveT = 0, mixT = 0;
+function remix() { clearTimeout(mixT); mixT = setTimeout(() => { if (audio && ready) applyMix(); }, 120); }
+function saveLanes(t) {
+  clearTimeout(laneSaveT);
+  laneSaveT = setTimeout(() => {
+    idb.put(laneKey(t), (t.lanes || []).map(l => ({ id: l.id, name: l.name, offset: l.offset, gain: l.gain, mute: l.mute, L: l.L, R: l.R }))).catch(() => {});
+    try { localStorage.setItem('metro|' + t.name + '|' + t.duration.toFixed(1), JSON.stringify({ on: t.metro.on, bpm: t.metro.bpm, phase: t.metro.phase, vol: t.metro.vol, auto: t.metro.auto })); } catch (e) {}
+  }, 400);
+}
+async function loadLanes(t) {
+  if (!t.lanes) {
+    t.lanes = [];
+    try { const saved = await idb.get(laneKey(t)); if (Array.isArray(saved)) t.lanes = saved; } catch (e) {}
+  }
+  if (!t.metro) {
+    let m = null;
+    try { m = JSON.parse(localStorage.getItem('metro|' + t.name + '|' + t.duration.toFixed(1))); } catch (e) {}
+    t.metro = m || { on: false, bpm: null, phase: 0, vol: 0.6, auto: true };
+  }
+  if (audio !== t) return;
+  paintMetro(); renderLanes();
+  if (t.lanes.length || t.metro.on) applyMix();
+}
+function renderLanes() {
+  const box = $('#laneList'); box.innerHTML = '';
+  const t = audio; if (!t) return;
+  t.lanes.forEach((ln, i) => {
+    const el = document.createElement('div'); el.className = 'lane' + (ln.mute ? ' muted' : '');
+    const cv = document.createElement('canvas');
+    const ctl = document.createElement('div'); ctl.className = 'lctl';
+    const nm = document.createElement('b'); nm.textContent = ln.name; nm.title = ln.name + ' · starts at ' + fmt(ln.offset);
+    const mute = document.createElement('button'); mute.textContent = 'M'; mute.title = 'Mute'; if (ln.mute) mute.className = 'on';
+    mute.onclick = () => { ln.mute = !ln.mute; renderLanes(); remix(); saveLanes(t); };
+    const vol = document.createElement('input'); vol.type = 'range'; vol.min = 0; vol.max = 1.5; vol.step = 0.01; vol.value = ln.gain; vol.title = 'Volume';
+    vol.oninput = () => { ln.gain = +vol.value; remix(); saveLanes(t); };
+    const del = document.createElement('button'); del.textContent = '✕'; del.title = 'Delete this track (click twice)';
+    del.onclick = () => {
+      if (del.dataset.arm !== '1') { del.dataset.arm = '1'; del.textContent = 'Delete?'; setTimeout(() => { del.dataset.arm = ''; del.textContent = '✕'; }, 3000); return; }
+      t.lanes.splice(i, 1); renderLanes(); remix(); saveLanes(t);
+    };
+    ctl.append(nm, mute, vol, del);
+    const ph = document.createElement('div'); ph.className = 'ph';
+    el.append(cv, ctl, ph);
+    el.addEventListener('pointerdown', ev => { if (ev.target === cv || ev.target === el) { const r = el.getBoundingClientRect(); seekClick(clamp((ev.clientX - r.left) / r.width, 0, 1) * t.duration); } });
+    box.append(el);
+    drawLane(cv, ln, t);
+  });
+}
+function drawLane(cv, ln, t) {
+  const dpr = window.devicePixelRatio || 1, w = Math.max(10, Math.floor(cv.clientWidth * dpr)), h = Math.max(10, Math.floor(cv.clientHeight * dpr));
+  cv.width = w; cv.height = h;
+  const c = cv.getContext('2d'), mid = h / 2, sr = t.buffer.sampleRate, dur = t.duration;
+  c.fillStyle = '#101216'; c.fillRect(0, 0, w, h);
+  const x0 = Math.floor(ln.offset / dur * w), x1 = Math.min(w, Math.ceil((ln.offset + ln.L.length / sr) / dur * w));
+  c.fillStyle = 'rgba(79,209,165,.10)'; c.fillRect(x0, 0, Math.max(1, x1 - x0), h);
+  c.fillStyle = '#4fd1a5';
+  const spp = (dur * sr) / w;
+  for (let x = Math.max(0, x0); x < x1; x++) {
+    const s0 = Math.floor((x * spp) - ln.offset * sr), s1 = Math.min(ln.L.length, s0 + Math.ceil(spp));
+    let pk = 0; for (let i = Math.max(0, s0); i < s1; i++) { const v = Math.abs(ln.L[i]); if (v > pk) pk = v; }
+    const a = Math.min(1, pk * 1.4) * mid * 0.95; c.fillRect(x, mid - a, 1, Math.max(1, 2 * a));
+  }
+}
+new ResizeObserver(() => { if (audio && audio.lanes) renderLanes(); }).observe($('#laneList'));
+// a recording made while the song plays at another speed / transposition is brought back to the song's
+// own time and pitch (with the same engine), so it stays in place at any speed
+function stretchOffline(L, R, sr, tempo, pitch) {
+  const E = new Function($('#engine-src').textContent + '\nreturn StretchEngine;')();
+  const e = new E(sr, () => {});
+  e.onMsg({ type: 'algo', algo: 'pvf' }); e.onMsg({ type: 'window', ms: 85 });
+  e.onMsg({ type: 'load', L, R }); e.onMsg({ type: 'params', tempo, pitch }); e.onMsg({ type: 'play', playing: true });
+  const n = Math.round(L.length / tempo), oL = new Float32Array(n + 256), oR = new Float32Array(n + 256);
+  for (let i = 0; i < n; i += 128) e.render(oL.subarray(i, i + 128), oR.subarray(i, i + 128), 128);
+  return { L: oL.subarray(0, n).slice(), R: oR.subarray(0, n).slice() };
+}
+async function addRecordedLane(r, ab, name) {
+  const t = r.song;
+  let buf;
+  try { buf = await ctx.decodeAudioData(ab); } catch (e) { setStatus('Could not decode the recording.', true); return; }
+  let L = buf.getChannelData(0).slice(), R = buf.numberOfChannels > 1 ? buf.getChannelData(1).slice() : null;
+  if (buf.sampleRate !== t.buffer.sampleRate) { setStatus('The recording has another sample rate.', true); return; }
+  // latency of the interface: the sound you played reached the recorder a little late
+  const cut = Math.min(L.length - 1, Math.round(r.latency * buf.sampleRate));
+  L = L.subarray(cut).slice(); if (R) R = R.subarray(cut).slice();
+  if (r.wasPlaying && (Math.abs(r.speed - 1) > 1e-3 || Math.abs(r.pitch - 1) > 1e-3)) {
+    setStatus('Putting the recording back to the original speed and key…');
+    await new Promise(res => setTimeout(res, 30));
+    const st = stretchOffline(L, R || L, buf.sampleRate, 1 / r.speed, 1 / r.pitch);
+    L = st.L; R = st.R;
+  }
+  if (!t.lanes) t.lanes = [];
+  t.lanes.push({ id: uid(), name, offset: r.wasPlaying ? r.songAt : r.songAt, gain: 1, mute: false, L, R });
+  if (audio === t) { renderLanes(); applyMix(); }
+  saveLanes(t);
+  setStatus('Recorded ' + fmt(L.length / buf.sampleRate) + ' from ' + r.label + ' as a new track under the song, at ' + fmt(r.songAt) + '.');
+}
+async function addFileLane(file) {
+  const t = audio;
+  if (!t) { loadFiles([file]); return; }
+  try {
+    await initAudio();
+    const buf = await ctx.decodeAudioData(await file.arrayBuffer());
+    if (buf.sampleRate !== t.buffer.sampleRate) throw new Error('different sample rate');
+    t.lanes.push({ id: uid(), name: file.name.replace(/\.[^.]+$/, ''), offset: 0, gain: 1, mute: false, L: buf.getChannelData(0).slice(), R: buf.numberOfChannels > 1 ? buf.getChannelData(1).slice() : null });
+    renderLanes(); applyMix(); saveLanes(t);
+    setStatus('"' + file.name + '" added as a track under the song.');
+  } catch (e) { setStatus('Could not open "' + file.name + '": ' + e.message, true); }
+}
+$('#addLane').onclick = ev => {
+  document.querySelectorAll('.addmenu').forEach(m => m.remove());
+  if (!audio) { setStatus('Load a song first.', true); return; }
+  const m = document.createElement('div'); m.className = 'addmenu';
+  const rb = document.createElement('button'); rb.textContent = '● Record'; rb.style.color = '#ff6b6b';
+  const fb = document.createElement('button'); fb.textContent = 'Open file…';
+  rb.onclick = () => { m.remove(); if (!rec) startRecording(); };
+  fb.onclick = () => { m.remove(); $('#laneFile').click(); };
+  m.append(rb, fb);
+  const r = $('#addLane').getBoundingClientRect();
+  m.style.left = r.left + 'px'; m.style.top = (r.bottom + 4 + window.scrollY) + 'px';
+  document.body.append(m);
+  setTimeout(() => document.addEventListener('click', function close(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('click', close); } }), 0);
+};
+$('#laneFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) addFileLane(f); };
+
+// ---------- metronome in time with the song ----------
+// tempo and beat position from the onsets of the song (spectral flux, autocorrelation, comb phase)
+function detectTempo(buffer) {
+  const sr = buffer.sampleRate, N = 1024, hop = Math.round(sr / 100), half = N >> 1;
+  const a = buffer.getChannelData(0), b = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : a;
+  const frames = Math.floor((a.length - N) / hop);
+  if (frames < 300) return null;
+  const re = new Float64Array(N), im = new Float64Array(N), win = new Float64Array(N), prev = new Float64Array(half), env = new Float32Array(frames);
+  for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+  const bits = 10, rev = new Uint16Array(N);
+  for (let i = 0; i < N; i++) { let r = 0, x = i; for (let k = 0; k < bits; k++) { r = (r << 1) | (x & 1); x >>= 1; } rev[i] = r; }
+  const kHi = Math.floor(6000 / (sr / N));
+  const cs = new Float64Array(half), sn = new Float64Array(half);
+  for (let k = 0; k < half; k++) { cs[k] = Math.cos(-2 * Math.PI * k / N); sn[k] = Math.sin(-2 * Math.PI * k / N); }
+  for (let f = 0; f < frames; f++) {
+    const o = f * hop;
+    for (let i = 0; i < N; i++) { re[rev[i]] = 0.5 * (a[o + i] + b[o + i]) * win[i]; im[rev[i]] = 0; }
+    for (let size = 2; size <= N; size <<= 1) {
+      const hs = size >> 1, step = N / size;
+      for (let s = 0; s < N; s += size) for (let k = 0; k < hs; k++) {
+        const wr = cs[k * step], wi = sn[k * step], p = s + k, q = p + hs;
+        const xr = re[q] * wr - im[q] * wi, xi = re[q] * wi + im[q] * wr;
+        re[q] = re[p] - xr; im[q] = im[p] - xi; re[p] += xr; im[p] += xi;
+      }
+    }
+    let flux = 0;
+    for (let k = 1; k < kHi; k++) { const m = Math.log(1 + 1000 * Math.hypot(re[k], im[k])); const d = m - prev[k]; if (d > 0) flux += d; prev[k] = m; }
+    env[f] = flux;
+  }
+  let mean = 0; for (let f = 0; f < frames; f++) mean += env[f]; mean /= frames;
+  for (let f = 0; f < frames; f++) env[f] = Math.max(0, env[f] - mean);
+  const ac = lag => { let s = 0; for (let f = lag; f < frames; f++) s += env[f] * env[f - lag]; return s / (frames - lag); };
+  let best = null;
+  for (let lag = 30; lag <= 100; lag++) {                 // 60..200 BPM at 100 frames per second
+    const bpm = 6000 / lag, prior = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 115) / 0.7, 2));
+    const sc = (ac(lag) + 0.5 * ac(lag * 2) + 0.25 * ac(Math.round(lag / 2))) * prior;
+    if (!best || sc > best.sc) best = { lag, sc };
+  }
+  const y0 = ac(best.lag - 1), y1 = ac(best.lag), y2 = ac(best.lag + 1), den = y0 - 2 * y1 + y2;
+  const lag = best.lag + (den < 0 ? 0.5 * (y0 - y2) / den : 0);
+  let phase = 0, top = -1;
+  for (let ph = 0; ph < lag; ph++) { let s = 0; for (let x = ph; x < frames; x += lag) s += env[Math.round(x)] || 0; if (s > top) { top = s; phase = ph; } }
+  // a frame sees an onset best when it is in the middle of its window: + half a window
+  return { bpm: Math.round(6000 / lag * 10) / 10, phase: phase * hop / sr + N / 2 / sr };
+}
+async function detectMetro(t) {
+  setStatus('Finding the tempo of the song…');
+  await new Promise(r => setTimeout(r, 30));
+  const res = detectTempo(t.buffer);
+  if (!res) { setStatus('The song is too short to find its tempo.', true); return; }
+  t.metro.bpm = res.bpm; t.metro.phase = res.phase; t.metro.auto = true;
+  if (audio === t) { paintMetro(); if (t.metro.on) remix(); }
+  saveLanes(t);
+  setStatus('Tempo: ' + res.bpm + ' BPM. Tick Metronome to hear it; change the BPM or move the beats with ◂ ▸ if needed.');
+}
+function addClicks(L, R, sr, m) {
+  if (!m.bpm) return;
+  const period = 60 / m.bpm, len = Math.round(0.02 * sr), amp = m.vol * 0.7;
+  const click = new Float32Array(len);
+  for (let i = 0; i < len; i++) click[i] = Math.sin(2 * Math.PI * 1760 * i / sr) * Math.exp(-i / (0.004 * sr)) * amp;
+  let t = m.phase % period; if (t < 0) t += period;
+  for (; t * sr < L.length; t += period) {
+    const o = Math.round(t * sr);
+    for (let i = 0; i < len && o + i < L.length; i++) { L[o + i] += click[i]; R[o + i] += click[i]; }
+  }
+}
+function paintMetro() {
+  const m = audio && audio.metro;
+  $('#metroOn').checked = !!(m && m.on);
+  $('#metroBpm').value = m && m.bpm ? m.bpm : '';
+  $('#metroVol').value = m ? m.vol : 0.6;
+}
+$('#metroOn').onchange = async () => {
+  if (!audio) return;
+  audio.metro.on = $('#metroOn').checked;
+  if (audio.metro.on && !audio.metro.bpm) await detectMetro(audio);     // the first time: find the tempo
+  remix(); saveLanes(audio);
+};
+$('#metroBpm').onchange = () => { if (!audio) return; const v = +$('#metroBpm').value; if (v >= 30 && v <= 300) { audio.metro.bpm = v; audio.metro.auto = false; if (audio.metro.on) remix(); saveLanes(audio); } };
+$('#metroVol').oninput = () => { if (!audio) return; audio.metro.vol = +$('#metroVol').value; if (audio.metro.on) remix(); saveLanes(audio); };
+$('#metroEarly').onclick = () => { if (!audio) return; audio.metro.phase -= 0.01; if (audio.metro.on) remix(); saveLanes(audio); };
+$('#metroLate').onclick = () => { if (!audio) return; audio.metro.phase += 0.01; if (audio.metro.on) remix(); saveLanes(audio); };
+$('#metroDetect').onclick = () => { if (audio) detectMetro(audio); };
 $('#recIn').onchange = () => { try { localStorage.setItem(REC_PREF, $('#recIn').value); } catch (e) {} };
 // an interface plugged in (or out) while the page is open
 if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', () => { if (!rec && recInputs.length) listInputs().catch(() => {}); });

@@ -15,7 +15,7 @@ més un reproductor de música per al mòbil.
 | Programa | Fitxer | Què fa |
 |---|---|---|
 | **Taller musical** | `index.html` (generat) | Una sola aplicació amb pestanyes per a tots els programes; l'afinador s'obre al costat de qualsevol programa. |
-| **Practice Player** | `practice-player.html` | Reprodueix cançons (fitxers o YouTube/SoundCloud amb el servidor), velocitat i transposició (phase vocoder amb formants), 10 bucles, llistes (10 + botó +), aïllar el saxo o l'acompanyament (clàssic o IA amb Demucs), MP3, botó **P** per desar un bucle com a patró, botó **● Rec** per gravar una pista (prioritza una interfície de so si n'hi ha). |
+| **Practice Player** | `practice-player.html` | Reprodueix cançons (fitxers o YouTube/SoundCloud amb el servidor), velocitat i transposició (phase vocoder amb formants), 10 bucles, llistes (10 + botó +), aïllar el saxo o l'acompanyament (clàssic o IA amb Demucs), MP3, botó **P** per desar un bucle com a patró, pistes addicionals sota la cançó (**● Rec** o **＋ Track**: gravar amb el micròfon o la interfície, o obrir un fitxer), metrònom sincronitzat amb el tempo detectat de la cançó. |
 | **Pattern Practice** | `pattern-practice.html` | Practica els patrons desats en 15 tonalitats (ordre aleatori: 4es, 5es, 2es, cromàtic, aleatori). Acompanyament original transposat o sintètic (piano + baix caminant) amb la bateria original. Full d'acords (4 compassos per línia, Δ, Bb/Eb/C), notació del saxo transcrita, acords del Real Book (iReal Pro), MP3 dels patrons, llistes desades a disc. |
 | **Afinador** | `afinador.html` | Afinador amb agulla horitzontal i metrònom (accent del primer temps opcional). |
 | **Chord Practice** | `chord-practice.html` | Pràctica de canvis d'acords. |
