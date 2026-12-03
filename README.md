@@ -1,0 +1,71 @@
+# Taller musical
+
+Programes per estudiar música (saxo, jazz) que funcionen al navegador, junts en una sola aplicació,
+més un reproductor de música per al mòbil.
+
+- **Web:** https://gabrieltrial.github.io/Trial/
+- **App per al Mac (Dock):** `curl -fsSL https://raw.githubusercontent.com/Gabrieltrial/Trial/main/mac/install-app.sh | bash`
+- **Seguiment de la feina:** [issues](https://github.com/Gabrieltrial/Trial/issues) — filtra per etiqueta
+  (programa, `per provar`, `millora`, `idea`, `decidir`) o per fita
+  ([Provar al Mac i a l'iPhone](https://github.com/Gabrieltrial/Trial/milestone/1),
+  [Raspberry Pi](https://github.com/Gabrieltrial/Trial/milestone/2)).
+
+## Programes
+
+| Programa | Fitxer | Què fa |
+|---|---|---|
+| **Taller musical** | `index.html` (generat) | Una sola aplicació amb pestanyes per a tots els programes; l'afinador s'obre al costat de qualsevol programa. |
+| **Practice Player** | `practice-player.html` | Reprodueix cançons (fitxers o YouTube/SoundCloud amb el servidor), velocitat i transposició (phase vocoder amb formants), 10 bucles, llistes (10 + botó +), aïllar el saxo o l'acompanyament (clàssic o IA amb Demucs), MP3, botó **P** per desar un bucle com a patró. |
+| **Pattern Practice** | `pattern-practice.html` | Practica els patrons desats en 15 tonalitats (ordre aleatori: 4es, 5es, 2es, cromàtic, aleatori). Acompanyament original transposat o sintètic (piano + baix caminant) amb la bateria original. Full d'acords (4 compassos per línia, Δ, Bb/Eb/C), notació del saxo transcrita, acords del Real Book (iReal Pro), MP3 dels patrons, llistes desades a disc. |
+| **Afinador** | `afinador.html` | Afinador amb agulla horitzontal i metrònom (accent del primer temps opcional). |
+| **Chord Practice** | `chord-practice.html` | Pràctica de canvis d'acords. |
+| **Neo Soul Generator** | `neo-soul-generator.html` | Generador de progressions neo soul. |
+| **Scale Recognizer** | `scale-recognizer.html` | Reconeix l'escala que toques. |
+| **Analitzador espectral** | `analitzador_espectral.html` | Espectre, fonamental i harmònics del micròfon. |
+| **Chord Rodeo / Bass Rodeo** | `guitar-rodeo.html`, `bass-rodeo.html` | Jocs d'acords (guitarra) i de baix. |
+| **Cançoner** | `songer.html` | Cançoner (fora del Taller musical). |
+| **Música (mòbil)** | `music/` | Servidor + pàgina per al mòbil: cerca, baixa a `autor/disc`, biblioteca, llistes, reproductor. Vegeu [`music/README.md`](music/README.md). |
+
+## Servidor local (Mac)
+
+`practice-player-server.py` serveix el Taller musical a `http://127.0.0.1:8765/` i afegeix:
+cerca i àudio de YouTube/SoundCloud (yt-dlp), separació amb IA (Demucs, en un Python a part:
+`mac/install-ai.sh`), còpia a disc dels patrons (`patterns/`), MP3 en una carpeta triada,
+descàrrega de llistes d'iReal Pro. S'atura sol quan es tanca la pàgina.
+
+Fitxers del Mac (a `~/Documents/AI/fitxers_claude/practice_player`):
+`mac/install-app.sh` (crea *Taller musical.app*), `mac/start-taller.sh`, `mac/stop-taller.sh`,
+`Taller_musical.command` (alternativa en Terminal). L'app baixa la darrera versió de GitHub cada cop que s'obre.
+
+## Per desenvolupar
+
+- `index.html` es **genera**: després de canviar un programa, `python3 build-hub.py`
+  (fa servir `hub-template.html` i la llista de programes de `build-hub.py`).
+- `pattern-practice.html` porta una còpia del motor d'àudio i de l'encoder MP3 de `practice-player.html`.
+- Dades compartides (mateix origen): `localStorage['pp-patterns']`, IndexedDB `pp-audio`
+  (`pat:<id>:harm|drums|sax`), còpia a disc via `/api/patterns`.
+
+## Pendents (resum)
+
+**Per provar al Mac i a l'iPhone** — [#1](https://github.com/Gabrieltrial/Trial/issues/1) iReal Pro amb una exportació real ·
+[#2](https://github.com/Gabrieltrial/Trial/issues/2) baixar llistes del web d'iReal Pro ·
+[#3](https://github.com/Gabrieltrial/Trial/issues/3) separació amb IA (Demucs) ·
+[#4](https://github.com/Gabrieltrial/Trial/issues/4) Taller musical.app ·
+[#5](https://github.com/Gabrieltrial/Trial/issues/5) servidor de música amb YouTube i l'iPhone ·
+[#6](https://github.com/Gabrieltrial/Trial/issues/6) MP3 a Safari ·
+[#7](https://github.com/Gabrieltrial/Trial/issues/7) moviment en prémer P
+
+**Raspberry Pi** — [#8](https://github.com/Gabrieltrial/Trial/issues/8) accés de fora i sense connexió ·
+[#9](https://github.com/Gabrieltrial/Trial/issues/9) passar-hi el servidor ·
+[#10](https://github.com/Gabrieltrial/Trial/issues/10) llistes a GitHub
+
+**Millores i idees** — [#11](https://github.com/Gabrieltrial/Trial/issues/11) corregir notes ·
+[#12](https://github.com/Gabrieltrial/Trial/issues/12) semicorxeres i tresets ·
+[#13](https://github.com/Gabrieltrial/Trial/issues/13) estils d'acompanyament ·
+[#14](https://github.com/Gabrieltrial/Trial/issues/14) detecció d'acords ·
+[#16](https://github.com/Gabrieltrial/Trial/issues/16) recordar la casella AI
+
+**Per decidir** — [#15](https://github.com/Gabrieltrial/Trial/issues/15) 15 o 16 tonalitats ·
+[#17](https://github.com/Gabrieltrial/Trial/issues/17) metronom-notes.html i songer.html
+
+La llista viva és a les [issues](https://github.com/Gabrieltrial/Trial/issues): en tancar-ne una, ja està fet.
