@@ -625,7 +625,8 @@
       const SIXTEENTHS_PER_BAR = 16;
 
       let audioContext = null;
-      let masterOutput = null;
+      let masterOutput = null;      // where every instrument plays: the bus of the current run
+      let masterComp = null;        // compressor -> speakers
       let running = false;
       let schedulerTimer = null;
       let current16th = 0;
@@ -1001,16 +1002,34 @@
       function getAudioContext() {
         if (!audioContext) {
           audioContext = new (window.AudioContext || window.webkitAudioContext)();
-          masterOutput = audioContext.createDynamicsCompressor();
-          masterOutput.threshold.value = -18;
-          masterOutput.knee.value = 14;
-          masterOutput.ratio.value = 4;
-          masterOutput.attack.value = 0.004;
-          masterOutput.release.value = 0.2;
-          masterOutput.connect(audioContext.destination);
+          masterComp = audioContext.createDynamicsCompressor();
+          masterComp.threshold.value = -18;
+          masterComp.knee.value = 14;
+          masterComp.ratio.value = 4;
+          masterComp.attack.value = 0.004;
+          masterComp.release.value = 0.2;
+          masterComp.connect(audioContext.destination);
+          newRunBus();
         }
         if (audioContext.state === "suspended") audioContext.resume();
         return audioContext;
+      }
+
+      // Each run plays through its own gain: Stop fades it out, which also silences the notes
+      // already scheduled ahead (a one-chord vamp holds its chord for four bars).
+      function newRunBus() {
+        const bus = audioContext.createGain();
+        bus.connect(masterComp);
+        masterOutput = bus;
+      }
+      function silenceRunBus() {
+        if (!audioContext || !masterOutput) return;
+        const bus = masterOutput, now = audioContext.currentTime;
+        bus.gain.cancelScheduledValues(now);
+        bus.gain.setValueAtTime(bus.gain.value, now);
+        bus.gain.setTargetAtTime(0, now, 0.03);
+        window.setTimeout(() => { try { bus.disconnect(); } catch (e) {} }, 400);
+        newRunBus();
       }
 
       function midiToFreq(midi) {
@@ -2561,6 +2580,7 @@
 
       function stop() {
         running = false;
+        silenceRunBus();
         styleChangePending = false;
         pendingProgression = null;
         sendAllNotesOff();
