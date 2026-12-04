@@ -114,6 +114,8 @@
   #irealMatches { margin-top: 8px; }
   #irealInfo { margin-top: 6px; font-size: 12px; color: var(--muted); }
   .saxrow span { display: flex; align-items: center; gap: 6px; color: var(--text); }
+  #aiBtn { margin-top: 6px; align-self: flex-start; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; font-size: 13px; }
+  #aiBtn:hover { border-color: var(--gold); }
   .progress { display: flex; gap: 4px; justify-content: center; margin-top: 10px; flex-wrap: wrap; }
   .progress span { width: 22px; height: 6px; border-radius: 3px; background: #3a3547; }
   .progress span.done { background: #8a7550; }
@@ -219,7 +221,8 @@
         <label>Compassos del patró
           <select id="bars"></select>
         </label>
-        <label class="saxrow"><span><input type="checkbox" id="notesOn"> Notació del saxo a la partitura (transportada)</span></label>
+        <label class="saxrow"><span><input type="checkbox" id="notesOn"> Notació del saxo a la partitura (transportada)</span>
+          <button id="aiBtn" title="Tempo (Beat This!), acords (lv-chordia) i notes del saxo (Basic Pitch): xarxes neuronals entrenades, al servidor del Taller musical">🤖 Analitza amb IA</button></label>
         <label class="saxrow"><span><input type="checkbox" id="saxOn"> Saxo (es transporta amb l'acompanyament)</span>
           <input type="range" id="saxVol" min="0" max="1.5" step="0.01" value="1">
         </label>
@@ -1215,7 +1218,7 @@ function fillOrigKey() {
 $('#origKey').onchange = () => {
   const p = current(); if (!p) return;
   const v = $('#origKey').value;
-  updatePattern(p.id, { key: { pc: parseInt(v, 10), minor: v.endsWith('m') }, edited: true });
+  updatePattern(p.id, { key: { pc: parseInt(v, 10), minor: v.endsWith('m') }, edited: true, keySet: true });
   renderIdle();
 };
 function updatePattern(id, patch) {
@@ -1474,7 +1477,13 @@ function transcribeInWorker(L, R, sr, dur, bars) {
 const transcribing = new Set();
 async function ensureMelody(p) {
   const bars = p.bars || 4;
-  if (!p.hasSax || (p.melody && p.melody.bars === bars) || transcribing.has(p.id)) return;
+  if (!p.hasSax || (p.melody && p.melody.bars === bars) || transcribing.has(p.id) || aiRunning.has(p.id)) return;
+  if (p.ai && p.ai.notes) {                     // notes from the network: only the quantization changes
+    await null;                                 // after the renderIdle that called us has finished
+    updatePattern(p.id, { melody: { bars, notes: quantizeNotes(p.ai.notes, p.dur, bars), ai: true } });
+    refreshAfter(p.id); return;
+  }
+  if ((await aiTools()).notes && !aiFailed.has(p.id)) { ensureAI(p, !!p.ai); return; }
   transcribing.add(p.id);
   setStatus('Transcrivint el saxo…');
   try {
@@ -1597,7 +1606,7 @@ function editChord(el, p, i) {
         if (i > 0) list[i - 1] = Object.assign({}, list[i - 1], { d: +(list[i - 1].d + gone.d).toFixed(3) });
         else list[0] = Object.assign({}, list[0], { t: gone.t, d: +(list[0].d + gone.d).toFixed(3) });
         for (let k = list.length - 1; k > 0; k--) if (list[k].root === list[k - 1].root && list[k].q === list[k - 1].q) { list[k - 1].d = +(list[k - 1].d + list[k].d).toFixed(3); list.splice(k, 1); }
-        updatePattern(p.id, { chords: list, edited: true });
+        updatePattern(p.id, { chords: list, edited: true, chordsEdited: true });
       }
     } else if (save && inp.value.trim() !== old) {
       const c = parseChord(inp.value);
@@ -1605,7 +1614,7 @@ function editChord(el, p, i) {
         const list = readPatterns().find(x => x.id === p.id).chords.slice();
         // the sheet shows the written name in the original key: back to concert pitch
         list[i] = Object.assign({}, list[i], { root: mod12(c.root - inst()), q: c.q });
-        updatePattern(p.id, { chords: list, edited: true });
+        updatePattern(p.id, { chords: list, edited: true, chordsEdited: true });
       } else setStatus('No he entès l\'acord "' + inp.value + '" (exemples: Cm7, F7, Bbmaj7, Ebm7b5).');
     }
     renderIdle();
@@ -1660,6 +1669,207 @@ async function ensureBars(p) {
     if (current() && current().id === p.id && !session) renderIdle();
   } catch (e) {}
 }
+// ---------- analysis with trained networks (through the helper, mac/install-ai.sh) ----------
+// Beat This! -> beats (tempo, bar count) · lv-chordia -> chord symbols · Basic Pitch -> sax notes.
+// The raw results are kept on the pattern (p.ai), so changing the bar count re-quantizes without the helper.
+const AI_V = 1;
+const aiRunning = new Set(), aiFailed = new Set();
+let aiToolsCache = null, aiToolsAt = 0;
+async function aiTools() {
+  if (aiToolsCache && Date.now() - aiToolsAt < 60000) return aiToolsCache;
+  await PatSync.sync();
+  if (!PatSync.hasHelper()) return {};
+  try {
+    const r = await fetch(PatSync.base() + '/api/ping', { cache: 'no-store' });
+    const j = await r.json();
+    aiToolsCache = j.analyze || {}; aiToolsAt = Date.now();
+    return aiToolsCache;
+  } catch (e) { return {}; }
+}
+// mono 16-bit PCM at 22.05 kHz (what the three networks use) of the sum of some parts
+async function pcm22k(parts, sr) {
+  parts = parts.filter(Boolean);
+  const len = Math.max(...parts.map(a => a.L.length)), mix = new Float32Array(len);
+  for (const a of parts) for (let i = 0; i < a.L.length; i++) mix[i] += 0.5 * (a.L[i] + (a.R ? a.R[i] : a.L[i]));
+  const oc = new OfflineAudioContext(1, Math.ceil(len * 22050 / sr), 22050);
+  const b = oc.createBuffer(1, len, sr); b.copyToChannel(mix, 0);
+  const src = oc.createBufferSource(); src.buffer = b; src.connect(oc.destination); src.start();
+  const y = (await oc.startRendering()).getChannelData(0);
+  let peak = 1e-6; for (let i = 0; i < y.length; i++) peak = Math.max(peak, Math.abs(y[i]));
+  const k = 0.9 / peak, out = new Int16Array(y.length);
+  for (let i = 0; i < y.length; i++) out[i] = Math.max(-32767, Math.min(32767, Math.round(y[i] * k * 32767)));
+  return out;
+}
+async function aiJob(pcm, parts) {
+  const base = PatSync.base();
+  let r = await fetch(base + '/api/analyze?parts=' + parts.join(','), { method: 'POST', body: pcm.buffer, headers: { 'Content-Type': 'application/octet-stream', 'X-Sample-Rate': '22050' } });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'analysis failed');
+  for (;;) {
+    await new Promise(res => setTimeout(res, 700));
+    r = await fetch(base + '/api/anstatus?id=' + j.id, { cache: 'no-store' });
+    const st = await r.json();
+    if (!r.ok) throw new Error(st.error || 'analysis failed');
+    if (st.done) { if (st.error) throw new Error(st.error); return st; }
+  }
+}
+// bar count from the beats the network found (median beat length; 4/4)
+function barsFromBeats(beats, dur) {
+  const b = (beats || []).filter(t => t >= -0.05 && t <= dur + 0.05);
+  if (b.length < 4) return null;
+  const d = []; for (let i = 1; i < b.length; i++) d.push(b[i] - b[i - 1]);
+  d.sort((x, y) => x - y);
+  const ibi = d[d.length >> 1];
+  return Math.max(1, Math.min(16, Math.round(dur / ibi / 4)));
+}
+// lv-chordia labels (Harte syntax, "Bb:min7", "C:maj/3") -> { root, q } of this program
+const AI_ROOTS = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const AI_QUAL = { maj: '', min: 'm', aug: '+', dim: 'dim', maj7: 'maj7', 7: '7', min7: 'm7', hdim7: 'm7b5', dim7: 'dim7',
+  maj9: 'maj9', 9: '9', min9: 'm9', 11: '11', 13: '13', sus4: 'sus4', sus2: 'sus2', 'sus4(b7)': '7sus4', maj6: '6', min6: 'm6',
+  minmaj7: 'm(maj7)', 'min(9)': 'm(add9)', 'maj(9)': 'add9', min11: 'm11', min13: 'm13', maj13: 'maj13' };
+function aiChord(label) {
+  const m = /^([A-G])([b#]*):([^/]+)/.exec(label || '');
+  if (!m) return null;
+  let pc = AI_ROOTS[m[1]];
+  for (const c of m[2]) pc += c === '#' ? 1 : -1;
+  const q = AI_QUAL[m[3]];
+  return q == null ? { root: mod12(pc), q: /^min/.test(m[3]) ? 'm' : '' } : { root: mod12(pc), q };
+}
+function chordsFromAI(segs, dur, bars) {
+  const beat = dur / (bars * 4), out = [];
+  for (const sg of segs || []) {
+    const c = aiChord(sg.label);
+    const t = Math.max(0, sg.s), d = Math.min(dur, sg.e) - t;
+    if (d <= 0 || t >= dur - 0.25 * beat) continue;
+    const last = out[out.length - 1];
+    if (!c) { if (last) last.d += d; continue; }                         // no chord: the previous one goes on
+    if (last && last.root === c.root && (last.q === c.q || last.q.length < 3 || c.q.length < 3)) {
+      // the same chord, or a triad next to its 7th chord (Bb then Bbmaj7): one chord, the richer name
+      if (c.q.length > last.q.length) last.q = c.q;
+      last.d += d; continue;
+    }
+    if (d < 0.6 * beat && last) { last.d += d; continue; }              // a flicker shorter than a beat
+    out.push({ t, d, root: c.root, q: c.q });
+  }
+  if (out.length) { out[0].d += out[0].t; out[0].t = 0; }
+  return out;
+}
+// Basic Pitch notes (seconds) -> eighth notes on the beat grid of the loop, swing-aware:
+// the off-beat eighths of a swung line fall at ~2/3 of the beat, measured from the line itself
+function quantizeNotes(raw, dur, bars) {
+  const total = bars * 4, beat = dur / total, out = [];
+  const fr = raw.map(n => (n.s / beat) % 1).filter(f => f > 0.4 && f < 0.85).sort((x, y) => x - y);
+  const sw = fr.length >= 3 ? fr[fr.length >> 1] : 0.5;
+  const snap = t => {
+    const k = Math.max(0, Math.min(total - 1, Math.floor(t / beat))), f = t / beat - k;
+    const c = [[Math.abs(f), 0], [Math.abs(f - sw), 1], [Math.abs(f - 1), 2]].sort((x, y) => x[0] - y[0])[0][1];
+    return 2 * k + c;
+  };
+  // blips much shorter than an eighth note are bleed of the other instruments (chord attacks)
+  raw = raw.filter(n => n.e - n.s >= 0.45 * beat / 2);
+  // the same pitch again with no gap at all is one long note re-triggered by another instrument
+  raw = raw.reduce((acc, n) => { const l = acc[acc.length - 1]; if (l && l.midi === n.midi && n.s - l.e < 0.015) acc[acc.length - 1] = Object.assign({}, l, { e: n.e }); else acc.push(n); return acc; }, []);
+  for (const n of raw) {
+    const s = snap(n.s);
+    if (s >= 2 * total) continue;
+    const e = Math.min(2 * total, Math.max(s + 1, snap(n.e)));
+    const last = out[out.length - 1];
+    if (last && last.s === s) continue;
+    if (last && last.e > s) last.e = s;
+    out.push({ s, e, midi: n.midi });
+  }
+  return out;
+}
+// key of a chord progression: chord tones weighted by duration against the Krumhansl-Kessler
+// key profiles, plus the cadences (a dominant 7th resolving down a fifth points at its target)
+function keyFromChords(chords) {
+  if (!chords || !chords.length) return null;
+  const MAJ = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+  const MIN = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+  const h = new Array(12).fill(0);
+  for (const c of chords) {
+    const t = chordTones(c.q), w = c.d || 1;
+    [0, t.third, t.fifth].concat(t.seventh != null ? [t.seventh] : []).forEach((iv, i) => { h[mod12(c.root + iv)] += w * (i === 0 ? 1.5 : 1); });
+  }
+  const bonus = new Array(24).fill(0);
+  chords.forEach((c, i) => {
+    const nx = chords[(i + 1) % chords.length];
+    if (chords.length > 1 && /^(7|9|13|7sus4)/.test(c.q) && mod12(c.root - nx.root) === 7) {
+      const minor = chordTones(nx.q).minor;
+      bonus[mod12(nx.root) + (minor ? 12 : 0)] += 0.25;
+    }
+  });
+  const corr = (prof, k) => {
+    const mx = h.reduce((a, b) => a + b, 0) / 12, mp = prof.reduce((a, b) => a + b, 0) / 12;
+    let n = 0, dx = 0, dp = 0;
+    for (let i = 0; i < 12; i++) { const x = h[mod12(i + k)] - mx, y = prof[i] - mp; n += x * y; dx += x * x; dp += y * y; }
+    return n / Math.sqrt(dx * dp || 1);
+  };
+  let best = null;
+  for (let k = 0; k < 24; k++) {
+    const sc = corr(k < 12 ? MAJ : MIN, k % 12) + bonus[k];
+    if (!best || sc > best.sc) best = { pc: k % 12, minor: k >= 12, sc };
+  }
+  return { pc: best.pc, minor: best.minor };
+}
+function refreshAfter(id) {
+  const fresh = readPatterns().find(x => x.id === id);
+  if (session && session.p.id === id && fresh) { session.p = fresh; session.lastK = null; }
+  else if (!session) renderIdle();
+}
+// analyze a pattern once (or again with force); returns false when the networks are not installed
+async function ensureAI(p, force) {
+  if (aiRunning.has(p.id)) return true;
+  if (!force && p.ai && p.ai.v === AI_V) return true;
+  if (!force && aiFailed.has(p.id)) return false;
+  aiRunning.add(p.id);
+  try {
+    const tools = await aiTools();
+    if (!tools.beats && !tools.chords && !tools.notes) {
+      if (force) setStatus('L\'anàlisi amb IA necessita el servidor del Taller musical i els models: torna a executar mac/install-ai.sh al Mac.');
+      return false;
+    }
+    setStatus('Analitzant el patró amb IA (tempo, acords i notes del saxo)…');
+    const [harm, drums, sax] = await Promise.all(['harm', 'drums', 'sax'].map(k => k !== 'sax' || p.hasSax ? PatSync.audio(p.id, k) : null));
+    const sr = (harm || drums || sax || {}).sr || p.sr;
+    const ai = { v: AI_V }, errors = [];
+    const mixParts = ['beats', 'chords'].filter(k => tools[k]);
+    if (mixParts.length && (harm || drums)) {
+      const st = await aiJob(await pcm22k([harm, drums, sax], sr), mixParts);   // the whole recording, as the networks were trained
+      Object.assign(ai, st.result || {});
+      for (const [k, v] of Object.entries(st.errors || {})) errors.push(k + ': ' + v);
+    }
+    if (tools.notes && sax) {
+      setStatus('Transcrivint el saxo amb IA…');
+      const st = await aiJob(await pcm22k([sax], sr), ['notes']);
+      Object.assign(ai, st.result || {});
+      for (const [k, v] of Object.entries(st.errors || {})) errors.push(k + ': ' + v);
+    }
+    const cur = readPatterns().find(x => x.id === p.id) || p;
+    const patch = { ai };
+    const bars = (ai.beats && !cur.barsSet && barsFromBeats(ai.beats.beats, cur.dur)) || cur.bars || 4;
+    if (bars !== cur.bars) patch.bars = bars;
+    if (ai.chords) {
+      const ch = chordsFromAI(ai.chords, cur.dur, bars);
+      if (ch.length) {
+        if (cur.chart) patch.detectedChords = ch;                         // iReal Pro chords stay on the sheet
+        else if (force || !cur.chordsEdited) patch.chords = ch;
+      }
+    }
+    if (ai.notes) patch.melody = { bars, notes: quantizeNotes(ai.notes, cur.dur, bars), ai: true };
+    if (patch.chords && !cur.keySet) { const k = keyFromChords(patch.chords); if (k) patch.key = k; }
+    updatePattern(p.id, patch);
+    const bpm = Math.round(60 / (cur.dur / (bars * 4)));
+    setStatus(errors.length ? 'IA: ' + errors.join(' · ') : 'Analitzat amb IA: ' + bars + ' compassos (' + bpm + ' BPM)' +
+      (ai.chords ? ', acords' : '') + (ai.notes ? ', ' + (patch.melody.notes.length) + ' notes del saxo' : '') + '.');
+    refreshAfter(p.id);
+    return true;
+  } catch (e) {
+    aiFailed.add(p.id);
+    setStatus('No s\'ha pogut analitzar amb IA: ' + e.message);
+    return false;
+  } finally { aiRunning.delete(p.id); }
+}
 function fillBars() {
   const s = $('#bars'); s.innerHTML = '';
   for (let b = 1; b <= 16; b++) { const o = document.createElement('option'); o.value = b; o.textContent = b + (b === 1 ? ' compàs' : ' compassos'); s.append(o); }
@@ -1673,7 +1883,7 @@ function renderIdle() {
     $('#chords').innerHTML = ''; $('#nextKey').textContent = '—'; $('#nextChords').innerHTML = ''; $('#nowLbl').textContent = 'Tonalitat';
     return;
   }
-  if (!p.bars) ensureBars(p);
+  ensureAI(p).then(ok => { if (ok) return; if (!p.bars) ensureBars(p); if (showNotes() && p.hasSax) ensureMelody(p); });   // without the networks: the classic way
   $('#origKey').value = p.key.pc + (p.key.minor ? 'm' : '');
   $('#bars').value = String(p.bars || 4);
   $('#saxOn').disabled = !p.hasSax;
@@ -2439,7 +2649,7 @@ document.querySelectorAll('#inst button').forEach(b => b.onclick = () => {
 });
 $('#reps').onchange = () => store.set('pat-reps', $('#reps').value);
 $('#accomp').onchange = () => { store.set('pat-accomp', $('#accomp').value); if (session) { stop(); start(); } };
-$('#bars').onchange = () => { const p = current(); if (!p) return; if (session) stop(); updatePattern(p.id, { bars: +$('#bars').value }); renderIdle(); };
+$('#bars').onchange = () => { const p = current(); if (!p) return; if (session) stop(); updatePattern(p.id, { bars: +$('#bars').value, barsSet: true }); renderIdle(); };
 $('#saxOn').onchange = () => {
   store.set('pat-sax', $('#saxOn').checked); applyVolumes();
   if (session && $('#saxOn').checked) for (let k = 0; k < session.keys.length; k++) if (session.plan[session.scheduled] === k) { ensureKey(k); ensureKey(k + 1); }
@@ -2450,6 +2660,7 @@ $('#notesOn').onchange = () => {
   if ($('#notesOn').checked && p) ensureMelody(p);
   if (session) session.lastK = null; else renderIdle();
 };
+$('#aiBtn').onclick = e => { e.preventDefault(); const p = session ? session.p : current(); if (p) { aiFailed.delete(p.id); ensureAI(p, true); } };
 $('#saxVol').oninput = () => { applyVolumes(); store.set('pat-saxvol', +$('#saxVol').value); };
 document.addEventListener('keydown', e => { if (e.code === 'Space' && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); $('#startBtn').click(); } });
 // new patterns saved by the Practice Player (another tab of the app) show up at once

@@ -336,6 +336,176 @@ def start_separation(body, sr, channels):
     return job_id
 
 
+# ---------- AI music analysis (optional): beats, chord symbols, sax notes ----------
+# Three trained networks, all open source, in the same Python as Demucs (mac/install-ai.sh):
+#  - Beat This! (CPJKU, ISMIR 2024): beats and downbeats -> tempo, bar lines
+#  - lv-chordia (large-vocabulary chord recognition, CNN ensemble + HMM): chord symbols
+#  - Basic Pitch (Spotify, ICASSP 2022, ONNX): notes; the sax line is kept monophonic here
+# The page sends mono 16-bit PCM and gets JSON back; each part can fail on its own.
+AN_JOBS = {}             # id -> {"progress", "done", "error", "result", "proc"}
+AN_LOCK = threading.Lock()
+AN_TOOLS = {"checked": False, "python": None, "tools": {}}
+AN_PARTS = ("beats", "chords", "notes")
+
+AN_WORKER = r"""
+import os, sys, json, warnings, contextlib
+warnings.filterwarnings("ignore")
+try:
+    import certifi
+    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+except Exception:
+    pass
+import numpy as np
+import soundfile as sf
+
+inp, sr, parts, work = sys.argv[1], int(sys.argv[2]), sys.argv[3].split(","), sys.argv[4]
+x = np.fromfile(inp, dtype="<i2").astype(np.float32) / 32768.0
+wav = os.path.join(work, "in.wav")
+sf.write(wav, x, sr)
+out, errors = {}, {}
+done_parts = [0]
+
+def step(name, fn):
+    try:
+        with contextlib.redirect_stdout(sys.stderr):      # the libraries print; stdout is ours
+            out[name] = fn()
+    except Exception as exc:
+        errors[name] = (str(exc).splitlines() or [exc.__class__.__name__])[0][:300]
+    done_parts[0] += 1
+    print("progress %.3f" % (done_parts[0] / len(parts)), flush=True)
+
+def beats():
+    from beat_this.inference import Audio2Beats
+    b, d = Audio2Beats(checkpoint_path="final0", device="cpu", dbn=False)(x, sr)
+    return {"beats": [round(float(t), 4) for t in b], "downbeats": [round(float(t), 4) for t in d]}
+
+def chords():
+    from lv_chordia.chord_recognition import chord_recognition
+    res = chord_recognition(os.path.abspath(wav), "submission")
+    return [{"s": round(float(c["start_time"]), 3), "e": round(float(c["end_time"]), 3), "label": str(c["chord"])} for c in res]
+
+def mono_line(events):
+    # a sax plays one note at a time: quiet notes are bleed of other instruments; a new
+    # note ends the previous one; on the same attack keep the one that continues the line
+    if not events:
+        return []
+    top = max(a for s, e, p, a in events)
+    ev = sorted((v for v in events if v[3] >= 0.35 * top), key=lambda v: (v[0], -v[3]))
+    line = []
+    for s, e, p, a in ev:
+        if line and s < line[-1][1]:
+            ps, pe, pp, pa = line[-1]
+            if s - ps < 0.06:
+                ref = line[-2][2] if len(line) > 1 else None
+                score = lambda pitch, amp: amp - (0.03 * abs(pitch - ref) if ref is not None else 0)
+                if score(p, a) > score(pp, pa):
+                    line[-1] = (s, e, p, a)
+                continue
+            if a < 0.5 * pa and e <= pe:
+                continue
+            if p == pp:                                # same pitch, still sounding: one note
+                line[-1] = (ps, max(pe, e), pp, max(pa, a))
+                continue
+            line[-1] = (ps, s, pp, pa)
+        line.append((s, e, p, a))
+    return line
+
+def notes():
+    import basic_pitch
+    from basic_pitch.inference import predict
+    onnx = os.path.join(os.path.dirname(basic_pitch.__file__), "saved_models", "icassp_2022", "nmp.onnx")
+    _, _, ev = predict(wav, model_or_model_path=onnx, onset_threshold=0.5, frame_threshold=0.3,
+                       minimum_note_length=60, minimum_frequency=80, maximum_frequency=1400, melodia_trick=True)
+    line = mono_line([(float(e[0]), float(e[1]), int(e[2]), float(e[3])) for e in ev])
+    return [{"s": round(s, 3), "e": round(e, 3), "midi": p, "amp": round(a, 3)} for s, e, p, a in line]
+
+for name in parts:
+    step(name, {"beats": beats, "chords": chords, "notes": notes}[name])
+with open(os.path.join(work, "out.json"), "w") as f:
+    json.dump({"result": out, "errors": errors}, f)
+print("done", flush=True)
+"""
+
+AN_PROBE = r"""
+import importlib.util as u, json
+has = lambda *m: all(u.find_spec(x) is not None for x in m)
+print(json.dumps({"beats": has("beat_this", "torch", "soundfile"), "chords": has("lv_chordia", "torch", "soundfile"),
+                  "notes": has("basic_pitch", "onnxruntime", "soundfile")}))
+"""
+
+
+def analysis_tools():
+    """Which analysis networks are installed: {"beats": bool, "chords": bool, "notes": bool}."""
+    if AN_TOOLS["checked"]:
+        return AN_TOOLS["tools"]
+    candidates = [os.environ.get("PRACTICE_PLAYER_AI_PYTHON"),
+                  str(Path.home() / ".practice-player-ai-venv" / "bin" / "python"),
+                  sys.executable]
+    for py in candidates:
+        if not py or not os.path.exists(py):
+            continue
+        try:
+            res = subprocess.run([py, "-c", AN_PROBE], timeout=20, capture_output=True, text=True)
+            tools = json.loads(res.stdout.strip().splitlines()[-1]) if res.returncode == 0 else {}
+        except Exception:
+            tools = {}
+        if any(tools.values()):
+            AN_TOOLS.update(python=py, tools=tools)
+            break
+    AN_TOOLS["checked"] = True
+    return AN_TOOLS["tools"]
+
+
+def run_analysis(job_id, pcm, sr, parts):
+    job = AN_JOBS[job_id]
+    work = Path(tempfile.mkdtemp(prefix="pp-an-"))
+    try:
+        with AN_LOCK:
+            if job.get("cancel"):
+                raise RuntimeError("cancelled")
+            (work / "in.raw").write_bytes(pcm)
+            job["progress"] = 0.05
+            proc = subprocess.Popen([AN_TOOLS["python"], "-c", AN_WORKER, str(work / "in.raw"), str(sr), ",".join(parts), str(work)],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=str(work))
+            job["proc"] = proc
+            err_lines = []
+            threading.Thread(target=lambda: err_lines.extend(proc.stderr), daemon=True).start()
+            for line in proc.stdout:
+                bits = line.split()
+                if bits[:1] == ["progress"]:
+                    job["progress"] = min(0.97, 0.05 + 0.92 * float(bits[1]))
+            proc.wait()
+            if job.get("cancel"):
+                raise RuntimeError("cancelled")
+            if proc.returncode != 0:
+                last = [l.strip() for l in err_lines if l.strip()]
+                raise RuntimeError(last[-1] if last else f"The analysis stopped (code {proc.returncode})")
+            data = json.loads((work / "out.json").read_text())
+        job.update(result=data["result"], errors=data["errors"], progress=1.0, done=True)
+    except Exception as exc:
+        job.update(error=(str(exc).splitlines() or [exc.__class__.__name__])[0][:300], done=True)
+    finally:
+        job.pop("proc", None)
+        shutil.rmtree(work, ignore_errors=True)
+    finished = [k for k, v in AN_JOBS.items() if v.get("done")]
+    for k in finished[:-8]:
+        AN_JOBS.pop(k, None)
+
+
+def start_analysis(body, sr, parts):
+    tools = analysis_tools()
+    parts = [p for p in AN_PARTS if p in parts and tools.get(p)]
+    if not parts:
+        raise RuntimeError("The AI analysis is not installed (run mac/install-ai.sh again).")
+    job_id = hashlib.sha1(body + f"{sr}:{','.join(parts)}".encode()).hexdigest()[:20]
+    job = AN_JOBS.get(job_id)
+    if job and not job.get("error"):
+        return job_id
+    AN_JOBS[job_id] = {"progress": 0.0, "done": False, "error": None}
+    threading.Thread(target=run_analysis, args=(job_id, body, sr, parts), daemon=True).start()
+    return job_id
+
+
 # ---------- saved patterns (Pattern Practice) ----------
 # Kept on disk next to this script, so they survive the browser: patterns/index.json
 # (the list) and patterns/<id>.<part>.f32 (audio: channel L then R, float32).
@@ -532,7 +702,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(403, {"error": "Forbidden"})
             return
         self.cors_origin = origin
-        route = urllib.parse.urlparse(self.path).path
+        parsed = urllib.parse.urlparse(self.path)
+        route, query = parsed.path, urllib.parse.parse_qs(parsed.query)
         try:
             if route in ("/api/heartbeat", "/api/bye"):
                 # navigator.sendBeacon sends a POST when the page closes
@@ -605,6 +776,16 @@ class Handler(BaseHTTPRequestHandler):
                         (PATTERN_DIR / f"{pid}.{part}.f32").unlink(missing_ok=True)
                 self.send_json(200, {"ok": True})
                 return
+            if route == "/api/analyze":
+                size = int(self.headers.get("Content-Length") or 0)
+                sr = int(self.headers.get("X-Sample-Rate") or 0)
+                parts = (query.get("parts") or ["beats,chords,notes"])[0].split(",")
+                if not (0 < size <= 200 * 1024 * 1024) or not (8000 <= sr <= 96000):
+                    self.send_json(400, {"error": "Bad audio"})
+                    return
+                body = self.rfile.read(size)
+                self.send_json(200, {"id": start_analysis(body, sr, parts)})
+                return
             if route != "/api/separate":
                 self.send_json(404, {"error": "Not found"})
                 return
@@ -674,13 +855,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
             elif route == "/api/ping":
-                self.send_json(200, {"ok": True, "ytdlp": load_ytdlp() is not None, "ffmpeg": has_ffmpeg(), "demucs": has_demucs()})
+                self.send_json(200, {"ok": True, "ytdlp": load_ytdlp() is not None, "ffmpeg": has_ffmpeg(), "demucs": has_demucs(), "analyze": analysis_tools()})
             elif route == "/api/sepstatus":
                 job = SEP_JOBS.get((query.get("id") or [""])[0])
                 if not job:
                     self.send_json(404, {"error": "Unknown separation"})
                 else:
                     self.send_json(200, {"progress": job["progress"], "done": job["done"], "error": job["error"], "keys": job.get("keys")})
+            elif route == "/api/anstatus":
+                job = AN_JOBS.get((query.get("id") or [""])[0])
+                if not job:
+                    self.send_json(404, {"error": "Unknown analysis"})
+                else:
+                    self.send_json(200, {"progress": job["progress"], "done": job["done"], "error": job["error"],
+                                         "result": job.get("result"), "errors": job.get("errors")})
             elif route == "/api/sepcancel":
                 cancel_separation((query.get("id") or [""])[0])
                 self.send_json(200, {"ok": True})
@@ -781,6 +969,11 @@ def main(argv=None):
     else:
         print("Optional: AI instrument separation is not installed. On a Mac run:")
         print("    curl -fsSL https://raw.githubusercontent.com/Gabrieltrial/Trial/main/mac/install-ai.sh | bash")
+    tools = analysis_tools()
+    if any(tools.values()):
+        print("AI analysis available: " + ", ".join(k for k, v in tools.items() if v) + ".")
+    elif has_demucs():
+        print("Optional: the AI analysis (beats, chords, notes) is not installed: run mac/install-ai.sh again.")
     if not any(shutil.which(x) for x in ("deno", "node", "bun")):
         print("Note: YouTube extraction may need a JavaScript runtime (Deno or Node.js) to be installed.")
     atexit.register(lambda: shutil.rmtree(CACHE, ignore_errors=True))

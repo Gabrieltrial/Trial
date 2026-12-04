@@ -15,8 +15,8 @@ més un reproductor de música per al mòbil.
 | Programa | Fitxer | Què fa |
 |---|---|---|
 | **Taller musical** | `index.html` (generat) | Una sola aplicació amb pestanyes per a tots els programes; l'afinador s'obre al costat de qualsevol programa. |
-| **Practice Player** | `practice-player.html` | Reprodueix cançons (fitxers o YouTube/SoundCloud amb el servidor), velocitat i transposició (phase vocoder amb formants), 10 bucles, llistes (10 + botó +), aïllar el saxo o l'acompanyament (clàssic o IA amb Demucs), MP3, botó **P** per desar un bucle com a patró, pistes addicionals sota la cançó (**● Rec** o **＋ Track**: gravar amb el micròfon o la interfície, o obrir un fitxer), metrònom sincronitzat amb el tempo detectat de la cançó. |
-| **Pattern Practice** | `pattern-practice.html` | Practica els patrons desats en 15 tonalitats (ordre aleatori: 4es, 5es, 2es, cromàtic, aleatori). Acompanyament original transposat o sintètic (piano + baix caminant) amb la bateria original. Full d'acords (4 compassos per línia, Δ, Bb/Eb/C), notació del saxo transcrita, acords del Real Book (iReal Pro), MP3 dels patrons, llistes desades a disc. |
+| **Practice Player** | `practice-player.html` | Reprodueix cançons (fitxers o YouTube/SoundCloud amb el servidor), velocitat i transposició (phase vocoder amb formants), 10 bucles, llistes (10 + botó +), aïllar el saxo o l'acompanyament (clàssic o IA amb Demucs), MP3, botó **P** per desar un bucle com a patró, pistes addicionals sota la cançó (**● Rec** o **＋ Track**: gravar amb el micròfon o la interfície, o obrir un fitxer), metrònom que segueix cada temps de la cançó (trobats amb IA, Beat This!, o amb una estimació simple sense el servidor). |
+| **Pattern Practice** | `pattern-practice.html` | Practica els patrons desats en 15 tonalitats (ordre aleatori: 4es, 5es, 2es, cromàtic, aleatori). Acompanyament original transposat o sintètic (piano + baix caminant) amb la bateria original. Anàlisi amb IA de cada patró: compassos i tempo (Beat This!), acords xifrats (lv-chordia) i notes del saxo (Basic Pitch); sense el servidor, el mètode clàssic. Full d'acords (4 compassos per línia, Δ, Bb/Eb/C), notació del saxo transcrita, acords del Real Book (iReal Pro), MP3 dels patrons, llistes desades a disc. |
 | **Afinador** | `afinador.html` | Afinador amb agulla horitzontal i metrònom (accent del primer temps opcional). |
 | **Chord Practice** | `chord-practice.html` | Pràctica de canvis d'acords. |
 | **Neo Soul Generator** | `neo-soul-generator.html` | Generador de progressions neo soul. |
@@ -29,8 +29,10 @@ més un reproductor de música per al mòbil.
 ## Servidor local (Mac)
 
 `practice-player-server.py` serveix el Taller musical a `http://127.0.0.1:8765/` i afegeix:
-cerca i àudio de YouTube/SoundCloud (yt-dlp), separació amb IA (Demucs, en un Python a part:
-`mac/install-ai.sh`), còpia a disc dels patrons (`patterns/`), MP3 en una carpeta triada,
+cerca i àudio de YouTube/SoundCloud (yt-dlp), separació amb IA (Demucs) i anàlisi musical amb IA
+(`/api/analyze`: [Beat This!](https://github.com/CPJKU/beat_this) per als temps,
+[lv-chordia](https://pypi.org/project/lv-chordia/) per als acords, [Basic Pitch](https://github.com/spotify/basic-pitch)
+per a les notes), tot en un Python a part (`mac/install-ai.sh`), còpia a disc dels patrons (`patterns/`), MP3 en una carpeta triada,
 descàrrega de llistes d'iReal Pro. S'atura sol quan es tanca la pàgina.
 
 Fitxers del Mac (a `~/Documents/AI/fitxers_claude/practice_player`):

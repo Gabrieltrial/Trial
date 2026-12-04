@@ -3091,7 +3091,7 @@ function saveLanes(t) {
   clearTimeout(laneSaveT);
   laneSaveT = setTimeout(() => {
     idb.put(laneKey(t), (t.lanes || []).map(l => ({ id: l.id, name: l.name, offset: l.offset, gain: l.gain, mute: l.mute, L: l.L, R: l.R }))).catch(() => {});
-    try { localStorage.setItem('metro|' + t.name + '|' + t.duration.toFixed(1), JSON.stringify({ on: t.metro.on, bpm: t.metro.bpm, phase: t.metro.phase, vol: t.metro.vol, auto: t.metro.auto })); } catch (e) {}
+    try { localStorage.setItem('metro|' + t.name + '|' + t.duration.toFixed(1), JSON.stringify({ on: t.metro.on, bpm: t.metro.bpm, phase: t.metro.phase, vol: t.metro.vol, auto: t.metro.auto, beats: t.metro.beats || null, down: t.metro.down || null, off: t.metro.off || 0 })); } catch (e) {}
   }, 400);
 }
 async function loadLanes(t) {
@@ -3254,26 +3254,72 @@ function detectTempo(buffer) {
   // a frame sees an onset best when it is in the middle of its window: + half a window
   return { bpm: Math.round(6000 / lag * 10) / 10, phase: phase * hop / sr + N / 2 / sr };
 }
+// Beat This! (a network trained on thousands of annotated songs, run by the helper) finds every
+// beat, so the clicks follow a live band that speeds up or slows down; without the helper the
+// estimate above gives one steady tempo.
+async function aiBeats(buffer) {
+  if (!helper && !(await detectHelper())) return null;
+  if (!(helper.analyze && helper.analyze.beats)) return null;
+  const sr = buffer.sampleRate, len = buffer.length;
+  const oc = new OfflineAudioContext(1, Math.ceil(len * 22050 / sr), 22050);
+  const src = oc.createBufferSource(); src.buffer = buffer; src.connect(oc.destination); src.start();
+  const y = (await oc.startRendering()).getChannelData(0);
+  let peak = 1e-6; for (let i = 0; i < y.length; i++) peak = Math.max(peak, Math.abs(y[i]));
+  const pcm = new Int16Array(y.length), k = 0.9 * 32767 / peak;
+  for (let i = 0; i < y.length; i++) pcm[i] = Math.round(y[i] * k);
+  let r = await fetch(helperBase + '/api/analyze?parts=beats', { method: 'POST', body: pcm.buffer, headers: { 'Content-Type': 'application/octet-stream', 'X-Sample-Rate': '22050' } });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'analysis failed');
+  for (;;) {
+    await new Promise(res => setTimeout(res, 700));
+    r = await fetch(helperBase + '/api/anstatus?id=' + j.id, { cache: 'no-store' });
+    const st = await r.json();
+    if (!r.ok) throw new Error(st.error || 'analysis failed');
+    if (!st.done) { setStatus('Finding the beats with AI (Beat This!)… ' + Math.round(st.progress * 100) + '%'); continue; }
+    if (st.error) throw new Error(st.error);
+    if (st.errors && st.errors.beats) throw new Error(st.errors.beats);
+    const b = st.result && st.result.beats;
+    return b && b.beats.length >= 8 ? b : null;
+  }
+}
 async function detectMetro(t) {
   setStatus('Finding the tempo of the song…');
   await new Promise(r => setTimeout(r, 30));
-  const res = detectTempo(t.buffer);
+  let res = null, how = '', note = '';
+  try {
+    const b = await aiBeats(t.buffer);
+    if (b) {
+      const d = []; for (let i = 1; i < b.beats.length; i++) d.push(b.beats[i] - b.beats[i - 1]);
+      d.sort((x, y) => x - y);
+      const period = d[d.length >> 1];
+      // steady grid closest to the beats (for when the BPM is changed by hand): circular mean of the phases
+      let cx = 0, cy = 0;
+      for (const x of b.beats) { const a = 2 * Math.PI * x / period; cx += Math.cos(a); cy += Math.sin(a); }
+      let phase = Math.atan2(cy, cx) / (2 * Math.PI) * period; if (phase < 0) phase += period;
+      res = { bpm: Math.round(600 / period) / 10, phase, beats: b.beats.map(x => Math.round(x * 1000) / 1000), down: b.downbeats.map(x => Math.round(x * 1000) / 1000) };
+      how = ' (AI: every beat of the song)';
+    }
+  } catch (e) { note = ' The AI beat finder failed (' + e.message + '); used the simple estimate.'; }
+  if (!res) res = detectTempo(t.buffer);
   if (!res) { setStatus('The song is too short to find its tempo.', true); return; }
-  t.metro.bpm = res.bpm; t.metro.phase = res.phase; t.metro.auto = true;
+  Object.assign(t.metro, { bpm: res.bpm, phase: res.phase, auto: true, beats: res.beats || null, down: res.down || null, off: 0 });
   if (audio === t) { paintMetro(); if (t.metro.on) remix(); }
   saveLanes(t);
-  setStatus('Tempo: ' + res.bpm + ' BPM. Tick Metronome to hear it; change the BPM or move the beats with ◂ ▸ if needed.');
+  setStatus('Tempo: ' + res.bpm + ' BPM' + how + '. Tick Metronome to hear it; change the BPM or move the beats with ◂ ▸ if needed.' + note);
 }
 function addClicks(L, R, sr, m) {
   if (!m.bpm) return;
   const period = 60 / m.bpm, len = Math.round(0.02 * sr), amp = m.vol * 0.7;
   const click = new Float32Array(len);
   for (let i = 0; i < len; i++) click[i] = Math.sin(2 * Math.PI * 1760 * i / sr) * Math.exp(-i / (0.004 * sr)) * amp;
-  let t = m.phase % period; if (t < 0) t += period;
-  for (; t * sr < L.length; t += period) {
+  const put = t => {
     const o = Math.round(t * sr);
+    if (o < 0) return;
     for (let i = 0; i < len && o + i < L.length; i++) { L[o + i] += click[i]; R[o + i] += click[i]; }
-  }
+  };
+  if (m.auto && m.beats && m.beats.length) { for (const b of m.beats) put(b + (m.off || 0)); return; }   // the beats the AI found
+  let t = m.phase % period; if (t < 0) t += period;
+  for (; t * sr < L.length; t += period) put(t);
 }
 function paintMetro() {
   const m = audio && audio.metro;
@@ -3289,8 +3335,8 @@ $('#metroOn').onchange = async () => {
 };
 $('#metroBpm').onchange = () => { if (!audio) return; const v = +$('#metroBpm').value; if (v >= 30 && v <= 300) { audio.metro.bpm = v; audio.metro.auto = false; if (audio.metro.on) remix(); saveLanes(audio); } };
 $('#metroVol').oninput = () => { if (!audio) return; audio.metro.vol = +$('#metroVol').value; if (audio.metro.on) remix(); saveLanes(audio); };
-$('#metroEarly').onclick = () => { if (!audio) return; audio.metro.phase -= 0.01; if (audio.metro.on) remix(); saveLanes(audio); };
-$('#metroLate').onclick = () => { if (!audio) return; audio.metro.phase += 0.01; if (audio.metro.on) remix(); saveLanes(audio); };
+$('#metroEarly').onclick = () => { if (!audio) return; audio.metro.phase -= 0.01; audio.metro.off = (audio.metro.off || 0) - 0.01; if (audio.metro.on) remix(); saveLanes(audio); };
+$('#metroLate').onclick = () => { if (!audio) return; audio.metro.phase += 0.01; audio.metro.off = (audio.metro.off || 0) + 0.01; if (audio.metro.on) remix(); saveLanes(audio); };
 $('#metroDetect').onclick = () => { if (audio) detectMetro(audio); };
 $('#recIn').onchange = () => { try { localStorage.setItem(REC_PREF, $('#recIn').value); } catch (e) {} };
 // an interface plugged in (or out) while the page is open
