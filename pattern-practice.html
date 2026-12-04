@@ -28,16 +28,23 @@
   .lbl { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
 
   /* ---------- library ---------- */
-  #lib { display: flex; flex-direction: column; gap: 10px; max-height: calc(100vh - 140px); overflow: auto; }
-  .song { border-top: 1px solid var(--line); padding-top: 8px; }
-  .song:first-of-type { border-top: 0; padding-top: 0; }
-  .song h3 { margin: 2px 0 6px; font-size: 14px; }
-  .pat { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; margin-bottom: 5px; }
+  #lib { display: flex; flex-direction: column; gap: 2px; max-height: calc(100vh - 140px); overflow: auto; }
+  .song { border-radius: 8px; }
+  .song > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; padding: 6px 6px; border-radius: 8px; font-size: 13px; font-weight: 600; }
+  .song > summary::-webkit-details-marker { display: none; }
+  .song > summary::before { content: '▸'; color: var(--muted); font-size: 11px; width: 10px; flex: none; }
+  .song[open] > summary::before { content: '▾'; }
+  .song > summary:hover { background: var(--panel-2); }
+  .song > summary .t { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.25; }
+  .song > summary .n { color: var(--muted); font-weight: 400; font-size: 12px; flex: none; }
+  .song.has-sel > summary .t { color: var(--gold); }
+  .song .pats { padding: 2px 0 6px 16px; }
+  .pat { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 4px 7px; margin-bottom: 3px; }
   .pat:hover { border-color: var(--gold); }
   .pat.sel { border-color: var(--gold); background: #3a3020; }
   .pat .nm { flex: 1; min-width: 0; }
-  .pat .nm b { display: block; font-size: 13px; }
-  .pat .nm small { color: var(--muted); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pat .nm { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pat .nm small { color: var(--muted); }
   .pat .del { border: 0; background: transparent; color: var(--muted); border-radius: 6px; padding: 2px 6px; }
   .pat .del:hover { background: var(--line); color: var(--danger); }
   .pat .del.armed { color: var(--danger); font-weight: 700; }
@@ -1183,6 +1190,11 @@ function ensureNumbers() {
   [...list].sort((a, b) => (a.created || 0) - (b.created || 0)).forEach(p => { if (!p.num) { p.num = ++next; p.updated = Date.now(); } });
   writePatterns(list); patterns = list;
 }
+const openSongs = new Set(), closedSongs = new Set();
+// "Artist - Title (Official Video) [HD].mp3" -> "Artist - Title"
+const songTitle = s => (s || '').replace(/\.(mp3|m4a|wav|flac|aiff?|ogg|webm|opus)$/i, '').replace(/\s*[\(\[][^\)\]]*(official|video|audio|lyrics?|hd|hq|remaster|live|full)[^\)\]]*[\)\]]/gi, '').trim() || s;
+const mmss = t => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
+const fmtSpan = p => (p.start != null && p.end != null) ? mmss(p.start) + '–' + mmss(p.end) : p.name.replace(/^Loop (\d+)/, 'Bucle $1');
 function renderLib() {
   ensureNumbers();
   const lib = $('#lib');
@@ -1191,19 +1203,30 @@ function renderLib() {
     lib.innerHTML = '<div class="empty">Encara no hi ha cap patró. Al Practice Player, marca un bucle i prem el botó <b>P</b>: es desarà aquí, en una llista amb el títol de la cançó.</div>';
     return;
   }
+  // one line per song; its patterns in a fold (the song of the chosen pattern is open)
   const bySong = new Map();
-  for (const p of patterns) { if (!bySong.has(p.song)) bySong.set(p.song, []); bySong.get(p.song).push(p); }
+  for (const p of patterns) { const k = songTitle(p.song).toLowerCase(); if (!bySong.has(k)) bySong.set(k, []); bySong.get(k).push(p); }
   for (const [song, list] of bySong) {
-    const g = document.createElement('div'); g.className = 'song';
-    const h = document.createElement('h3'); h.textContent = song; g.append(h);
+    const g = document.createElement('details'); g.className = 'song';
+    const hasSel = list.some(p => p.id === sel);
+    if (hasSel) g.classList.add('has-sel');
+    g.open = openSongs.has(song) || (hasSel && !closedSongs.has(song));
+    g.ontoggle = () => { if (g.open) { openSongs.add(song); closedSongs.delete(song); } else { openSongs.delete(song); closedSongs.add(song); } };
+    const h = document.createElement('summary');
+    const t = document.createElement('span'); t.className = 't'; t.textContent = songTitle(list[0].song); t.title = list[0].song;
+    const n = document.createElement('span'); n.className = 'n'; n.textContent = list.length;
+    h.append(t, n); g.append(h);
+    const box = document.createElement('div'); box.className = 'pats'; g.append(box);
     for (const p of list) {
       const b = document.createElement('div');
       b.className = 'pat' + (p.id === sel ? ' sel' : ''); b.tabIndex = 0;
       const num = document.createElement('span'); num.className = 'num'; num.textContent = 'P' + (p.num || '?');
       const nm = document.createElement('div'); nm.className = 'nm';
-      const t = document.createElement('b'); t.textContent = p.name.replace(/^Loop (\d+)/, 'Bucle $1');
-      const s = document.createElement('small'); s.textContent = (p.chords || []).map(c => FLAT[c.root] + c.q).join(' · ') + ' · ' + FLAT[p.key.pc] + (p.key.minor ? 'm' : '');
-      nm.append(t, s);
+      const chords = (p.chords || []).map(c => FLAT[c.root] + c.q).join(' · ');
+      nm.innerHTML = '';
+      nm.append(document.createTextNode(fmtSpan(p) + ' '));
+      const sm = document.createElement('small'); sm.textContent = chords; nm.append(sm);
+      b.title = p.name.replace(/^Loop (\d+)/, 'Bucle $1') + '\n' + chords + ' · ' + FLAT[p.key.pc] + (p.key.minor ? 'm' : '');
       const del = document.createElement('button'); del.className = 'del'; del.textContent = '✕'; del.title = 'Esborra aquest patró';
       del.onclick = ev => {
         ev.stopPropagation();
@@ -1213,7 +1236,7 @@ function renderLib() {
       b.append(num, nm, del);
       b.onclick = () => select(p.id);
       b.onkeydown = ev => { if (ev.key === 'Enter') select(p.id); };
-      g.append(b);
+      box.append(b);
     }
     lib.append(g);
   }
