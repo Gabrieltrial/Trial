@@ -1324,7 +1324,10 @@
         else if (!playSampled("piano", midi, time, velocity, duration)) playPianoNote(audioContext, midi, time, velocity, duration);
       }
 
+      // ?debug in the address: every bass note and drum hit is logged in window.__nsgLog (for tests)
+      const debugLog = /[?&]debug\b/.test(location.search) ? (window.__nsgLog = []) : null;
       function emitBass(midi, time, velocity, duration, spotlight) {
+        if (debugLog) debugLog.push({ k: "bass", t: time, m: midi, bar: totalBars, cell: cellIndex });
         velocity = mixVel("bass", velocity);
         if (velocity <= 0.001) return;
         if (midiEnabled) sendMidiNote(midiChannels.bass, Math.round(midi), velocity, time, duration);
@@ -1353,6 +1356,7 @@
       }
 
       function emitDrum(name, time, velocity, duration) {
+        if (debugLog) debugLog.push({ k: "drum", t: time, n: name, v: velocity, bar: totalBars });
         velocity = mixVel("drums", velocity);
         if (velocity <= 0.001) return;
         if (midiEnabled) {
@@ -1997,7 +2001,8 @@
         [10, 12, 13, 14, 15],
         [12, 13, 14, 15],
         [11, 12, 14, 15],
-        [8, 10, 12, 13, 14, 15]
+        [8, 10, 12, 13, 14, 15],
+        [14, 15]
       ];
       const HALF_TIME_SNARE = new Set([8]);
 
@@ -2290,7 +2295,9 @@
             leadMotif = null;
             baseKickPattern = groove.kickPatterns[Math.floor(Math.random() * groove.kickPatterns.length)];
             // Where this phrase sits in the 16-bar arc sets how busy it is.
-            phraseIntensity = clamp(INTENSITY_ARC[cyclePos] + (Math.random() - 0.5) * 0.14, 0.15, 1);
+            // the song grows: the first 16 bars are quieter, the arc opens up over the next cycles
+            const growth = Math.min(1, cycleIndex / 2);
+            phraseIntensity = clamp(INTENSITY_ARC[cyclePos] * (0.7 + 0.3 * growth) + (Math.random() - 0.5) * 0.14, 0.15, 1);
             hatAccentVariant = Math.floor(Math.random() * 3);
             rollTempoFlags(barDensity);
             refreshKickPattern();
@@ -2302,7 +2309,8 @@
           if (phraseDoubleHats) hatAccentVariant = 2;
 
           // What each instrument does in this bar.
-          currentBarIsFill = totalBars % 4 === 0;
+          // fills: every 8 bars in the first cycles, every 4 once the song has grown
+          currentBarIsFill = totalBars % (cycleIndex >= 2 ? 4 : 8) === 0;
           const breakBars = phraseState.breakBars;
           drumMode = phraseState.drums === "off" ? "off" : (breakBars.includes(barInPhrase) ? "break" : phraseState.drums);
           stringsOn = phraseState.strings && !cycleStringsOff;
@@ -2336,6 +2344,7 @@
           // Fills are longer and bigger at slow tempos and in intense phrases.
           if (currentBarIsFill) {
             let pool = phraseIntensity > 0.75 ? [0, 3, 3, 0] : (phraseIntensity < 0.5 ? [1, 2] : [0, 1, 2]);
+            if (cycleIndex === 0) pool = [4];                     // the first one: just two hits into the next phrase
             if (barDensity > 0.4) pool = pool.concat([3, 0]);
             else if (barDensity < -0.4) pool = pool.concat([1, 2]);
             currentFillSteps = FILL_VARIANTS[pool[Math.floor(Math.random() * pool.length)]];
@@ -2750,6 +2759,32 @@
       }
 
       // a drum groove (or fill) of the style recorded near the current tempo
+      // how busy a groove is on the snare: hits, rolls (hits closer than a 16th) and toms
+      function busyness(g) {
+        if (g.busy != null) return g.busy;
+        const sn = g.hits.filter(h => h[1] === 1 && h[2] >= 35).sort((a, b) => a[0] - b[0]);
+        let rolls = 0;
+        for (let i = 1; i < sn.length; i++) if (sn[i][0] - sn[i - 1][0] < 0.75) rolls += 1;
+        const toms = g.hits.filter(h => h[1] >= 9).length;
+        g.busy = sn.length + 3 * rolls + 2 * toms;
+        return g.busy;
+      }
+      // a groove recorded near the tempo; the quieter ones while the song is still low,
+      // the busy ones only once it has grown
+      function calmFirst(list) {
+        if (!list || !list.length) return null;
+        const dist = g => Math.abs(Math.log(g.bpm / bpm));
+        let near = list.slice().sort((a, b) => dist(a) - dist(b)).slice(0, Math.min(6, list.length));
+        const level = clamp((band.intensity - 0.3) / 0.5, 0, 1);
+        if (level < 0.5) {
+          // calm: no grooves full of snare, even if one a little further from the tempo has to do
+          const calm = list.filter(g => busyness(g) <= 12 && dist(g) < 0.45);
+          if (calm.length) near = calm.sort((a, b) => dist(a) - dist(b)).slice(0, 6);
+        }
+        near.sort((a, b) => busyness(a) - busyness(b));
+        const idx = clamp(Math.round(level * (near.length - 1)) + rand(3) - 1, 0, near.length - 1);
+        return near[level < 0.5 ? Math.min(idx, Math.floor((near.length - 1) / 2)) : idx];
+      }
       function nearTempo(list) {
         if (!list || !list.length) return null;
         const sorted = list.slice().sort((a, b) => Math.abs(Math.log(a.bpm / bpm)) - Math.abs(Math.log(b.bpm / bpm)));
@@ -2791,7 +2826,9 @@
       function newBandPhrase(cyclePos) {
         const g = GENRES[genre];
         if (cyclePos === 0) band.cycle += 1;
-        band.intensity = clamp([0.45, 0.62, 0.85, 0.66][cyclePos] + (Math.random() - 0.5) * 0.12, 0.25, 1);
+        // start soft and grow: the first 16 bars stay low, the 16-bar arc gets bigger cycle by cycle
+        const growth = Math.min(1, Math.max(0, band.cycle) / 2.5);
+        band.intensity = clamp(0.3 + 0.25 * growth + [0, 0.08, 0.2, 0.1][cyclePos] * (0.5 + 0.5 * growth) + (Math.random() - 0.5) * 0.06, 0.2, 1);
         const L = {};
         if (genre === "soul") {
           L.guitar = Math.random() < 0.75; L.strings = Math.random() < (cyclePos ? 0.5 : 0.2); L.keys = true;
@@ -2821,8 +2858,8 @@
         band.layers = L;
         if (g.drums !== "ballad" && (cyclePos % 2 === 0 || !band.groove)) {
           const data = GROOVE_DATA[g.drums];
-          band.groove = nearTempo(data.grooves);
-          band.fill = nearTempo(data.fills);
+          band.groove = calmFirst(data.grooves);
+          band.fill = calmFirst(data.fills);
         }
         band.swing = g.jazz ? swingFor(band.groove) : clamp(band.groove && band.groove.sw > 0.55 ? 0.55 : 0.52, 0.5, 0.56);
       }
@@ -2847,11 +2884,22 @@
         const level = 0.78 + 0.3 * band.intensity;
         if (g.drums === "ballad") return balladDrums(barNumber, level);
         const isFill = barNumber % 8 === 0 && band.fill;
-        let hits;
-        if (isFill) hits = band.fill.hits;
-        else {
-          const half = (barNumber - 1) % 2;
-          hits = band.groove.hits.filter(h => h[0] >= half * 16 && h[0] < half * 16 + 16).map(h => [h[0] - half * 16, h[1], h[2]]);
+        const half = (barNumber - 1) % 2;
+        let hits = band.groove.hits.filter(h => h[0] >= half * 16 && h[0] < half * 16 + 16).map(h => [h[0] - half * 16, h[1], h[2]]);
+        // while the song is low: no snare rolls, and the snare that is not on the backbeat softer
+        if (band.intensity < 0.62) {
+          let lastSnare = -9;
+          hits = hits.filter(h => {
+            if (h[1] !== 1) return true;
+            if (h[0] - lastSnare < 0.75) return false;
+            lastSnare = h[0];
+            return true;
+          }).map(h => (h[1] === 1 && h[2] > 40 && Math.abs(h[0] - 4) > 0.6 && Math.abs(h[0] - 12) > 0.6 ? [h[0], h[1], h[2] * (0.55 + 0.6 * band.intensity)] : h));
+        }
+        if (isFill) {
+          // a break: at first only its last beat (the groove goes on before it), the whole bar later
+          const from = band.intensity < 0.5 ? 12 : (band.intensity < 0.7 ? 8 : 0);
+          hits = hits.filter(h => h[0] < from - 0.3).concat(band.fill.hits.filter(h => h[0] >= from - 0.3));
         }
         hits.forEach(([pos, code, vel]) => {
           const name = GROOVE_CODES[code];
@@ -2860,7 +2908,7 @@
         });
         // a cymbal (and kick) on the first beat after a fill
         if (barNumber > 1 && (barNumber - 1) % 8 === 0) {
-          addEvent(0, t => emitDrum("crash", t, 0.7 + 0.2 * band.intensity, 1.5));
+          addEvent(0, t => emitDrum("crash", t, 0.45 + 0.45 * band.intensity, 1.5));
           if (!hits.some(h => h[1] === 0 && h[0] < 0.6)) addEvent(0, t => emitDrum("kick", t, 0.7, 0.08));
         }
       }
@@ -2881,36 +2929,98 @@
         const pos = at(beat);
         addEvent(pos, t => emitBass(midi, t, velocity, Math.max(0.05, lengthBeats * secondsPer16th() * 4 * 0.94), false));
       }
-      // walking bass: root on the first beat of each chord, chord tones or steps
-      // in between, a chromatic or dominant approach into the next chord
+      // the scale a bass player walks on, for each chord
+      function scaleOf(cell) {
+        const iv = intervalsOf(cell).map(x => x % 12);
+        const has = x => iv.includes(x);
+        if (has(3) && has(6) && has(9) && !has(10)) return [0, 2, 3, 5, 6, 8, 9, 11];          // diminished
+        if (has(3) && has(6)) return [0, 1, 3, 5, 6, 8, 10];                                       // locrian (m7b5)
+        if (has(3) && has(9) && !has(10)) return [0, 2, 3, 5, 7, 9, 11];                           // melodic minor (m6)
+        if (has(3) && !has(4)) return [0, 2, 3, 5, 7, 9, 10];                                      // dorian
+        if (has(11)) return [0, 2, 4, 5, 7, 9, 11];                                                // major
+        if (has(10) && has(1)) return [0, 1, 4, 5, 7, 8, 10];                                      // dominant b9
+        if (has(10) || has(5)) return [0, 2, 4, 5, 7, 9, 10];                                      // mixolydian
+        return [0, 2, 4, 5, 7, 9, 11];
+      }
+      const BASS_LO = 28, BASS_HI = 55;
+      function scaleNotes(cell) {
+        const sc = scaleOf(cell), out = [];
+        for (let m = BASS_LO; m <= BASS_HI; m++) if (sc.includes(pcOf(m - cell.rootPitchClass))) out.push(m);
+        return out;
+      }
+      const stepFrom = (notes, from, dir, n = 1) => {
+        let cur = from;
+        for (let k = 0; k < n; k++) {
+          const nx = dir > 0 ? notes.find(m => m > cur) : notes.slice().reverse().find(m => m < cur);
+          if (nx == null) return null;
+          cur = nx;
+        }
+        return cur;
+      };
+      // one chord of walking bass: root first, then a figure (scale run, arpeggio, run into the
+      // next chord, descending line, enclosure…) and an approach note into the next root
+      const WALK_FIGURES = ["scaleUp", "scaleDown", "arpUp", "arpDown", "leadIn", "scaleUp", "leadIn", "enclose", "chromatic"];
+      function walkSegment(cell, target, beats, prev) {
+        const notes = scaleNotes(cell);
+        let fig = pick(WALK_FIGURES.filter(f => f !== band.lastWalk));
+        // the octave of the root follows the figure: room to go up, or room to come down
+        const up = ["scaleUp", "arpUp", "chromatic"].includes(fig) || (fig === "leadIn" && Math.random() < 0.5);
+        let root = nearestIn(cell.rootPitchClass, prev, 31, 50);
+        if (up && root > 43) root -= 12;
+        if (!up && root < 36 && fig !== "leadIn") root += 12;
+        if (root < BASS_LO) root += 12;
+        const tgtNear = ref => nearestIn(target.rootPitchClass, ref, BASS_LO + 1, BASS_HI - 1);
+        const approach = (from) => {
+          const tgt = tgtNear(from);
+          const r = Math.random();
+          if (r < 0.6) return tgt + (tgt > from ? -1 : 1);                 // chromatic, from the side we come from
+          if (r < 0.8) return tgt + (tgt > from ? -2 : 2);                 // a whole step
+          return tgt + 7 <= BASS_HI ? tgt + 7 : tgt - 5;                     // the dominant
+        };
+        if (beats === 2) {
+          const second = Math.random() < 0.55 ? approach(root) : (stepFrom(notes, root, tgtNear(root) >= root ? 1 : -1) || root + 7);
+          band.lastWalk = "two";
+          return [root, second === root ? root + 7 : second];
+        }
+        const th = root + third(cell), fi = root + fifth(cell), se = root + seventh(cell) - (seventh(cell) === 12 ? 2 : 0);
+        let line = null;
+        if (fig === "scaleUp") { const a = stepFrom(notes, root, 1), b = a && stepFrom(notes, a, 1); if (b) line = [root, a, b]; }
+        else if (fig === "scaleDown") { const a = stepFrom(notes, root, -1), b = a && stepFrom(notes, a, -1); if (b) line = [root, a, b]; }
+        else if (fig === "arpUp") line = [root, th, fi];
+        else if (fig === "arpDown") line = [root, se - 12 >= BASS_LO ? se - 12 : se, fi - 12 >= BASS_LO ? fi - 12 : fi];
+        else if (fig === "chromatic") { const a = stepFrom(notes, root, 1); if (a) line = [root, a, a + 1 === th ? th : a + 1]; }
+        else if (fig === "leadIn" || fig === "enclose") {
+          const tgt = tgtNear(root);
+          if (fig === "enclose") {
+            // around the next root: one step above, then a half step below (or the reverse)
+            const above = Math.random() < 0.5;
+            const a = above ? stepFrom(scaleNotes(target), tgt, 1) : tgt - 1, b = above ? tgt - 1 : stepFrom(scaleNotes(target), tgt, 1);
+            if (a && b) { band.lastWalk = fig; return [root, th, a, b].map(x => clamp(x, BASS_LO, BASS_HI)); }
+          }
+          // a scale run that lands on the next root: the three notes before it
+          const dir = tgt >= root ? 1 : -1;
+          const n3 = tgt - dir;                                               // chromatic into the target
+          const n2 = stepFrom(notes, n3, -dir), n1 = n2 && stepFrom(notes, n2, -dir);
+          if (n1 && Math.abs(n1 - root) <= 5 && n1 !== root) { band.lastWalk = fig; return [root, n1, n2, n3].map(x => clamp(x, BASS_LO, BASS_HI)); }
+          line = [root, th, fi];
+        }
+        if (!line || line.some(x => x == null || x < BASS_LO || x > BASS_HI)) line = [root, th <= BASS_HI ? th : th - 12, fi <= BASS_HI ? fi : fi - 12];
+        let last = approach(line[2]);
+        if (last === line[2]) last = tgtNear(line[2]) + 1;
+        band.lastWalk = fig;
+        return line.concat(last).map(x => clamp(x, BASS_LO, BASS_HI));
+      }
       function walkBass(segments, next) {
         let prev = band.bassPrev;
         segments.forEach((seg, si) => {
           const beats = (seg.to - seg.from) / 4, b0 = seg.from / 4;
           const target = si + 1 < segments.length ? segments[si + 1].cell : next;
-          const root = nearestIn(seg.cell.rootPitchClass, prev, 31, 50);
-          const tgt = nearestIn(target.rootPitchClass, root, 31, 50);
-          const tones = [0, third(seg.cell), fifth(seg.cell), seventh(seg.cell), 12, third(seg.cell) + 12].map(x => root + x);
-          const line = [root];
-          for (let k = 1; k < beats; k++) {
-            const last = line[line.length - 1];
-            let n;
-            if (k === beats - 1) {
-              const r = Math.random();
-              n = r < 0.55 ? tgt + (Math.random() < 0.5 ? 1 : -1) : (r < 0.8 ? tgt + (tgt + 7 <= 52 ? 7 : -5) : tgt + (Math.random() < 0.5 ? 2 : -2));
-              if (n === last) n = tgt + (n > tgt ? -1 : 1);
-            } else {
-              const dir = Math.sign(tgt - last) || (Math.random() < 0.5 ? 1 : -1);
-              const cands = tones.filter(x => x !== last && Math.abs(x - last) <= 7 && (Math.sign(x - last) === dir || Math.random() < 0.25));
-              n = cands.length ? pick(cands) : last + dir * 2;
-            }
-            line.push(clamp(n, 28, 55));
-          }
-          line.forEach((m, k) => bass(b0 + k, m, 0.95, 0.74 + Math.random() * 0.08 + (k % 2 ? 0.03 : 0)));
-          // now and then a ghosted triplet "skip" into beat 3
-          if (beats === 4 && Math.random() < 0.15 * band.intensity && bpm < 240) {
-            const b = b0 + 1 + 2 / 3;
-            addEvent(b * 4, t => emitBass(line[2], t, 0.35, secondsPer16th() * 1.2, false));
+          const line = walkSegment(seg.cell, target, beats, prev);
+          line.forEach((m, k) => bass(b0 + k, m, 0.95, 0.72 + Math.random() * 0.08 + (k % 2 ? 0.04 : 0)));
+          // now and then a ghosted triplet "skip" into the next beat (more as the song grows)
+          if (beats === 4 && Math.random() < 0.25 * band.intensity && bpm < 240) {
+            const k = 1 + rand(2), b = b0 + k + 2 / 3;
+            addEvent(b * 4, t => emitBass(line[k + 1], t, 0.32, secondsPer16th() * 1.2, false));
           }
           prev = line[line.length - 1];
         });
