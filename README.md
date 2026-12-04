@@ -19,7 +19,7 @@ més un reproductor de música per al mòbil.
 | **Pattern Practice** | `pattern-practice.html` | Practica els patrons desats en 15 tonalitats (ordre aleatori: 4es, 5es, 2es, cromàtic, aleatori). Acompanyament original transposat o sintètic (piano + baix caminant) amb la bateria original. Anàlisi amb IA de cada patró: compassos i tempo (Beat This!), acords xifrats (lv-chordia) i notes del saxo (Basic Pitch); sense el servidor, el mètode clàssic. Full d'acords (4 compassos per línia, Δ, Bb/Eb/C), notació del saxo transcrita, acords del Real Book (iReal Pro), MP3 dels patrons, llistes desades a disc. |
 | **Afinador** | `afinador.html` | Afinador amb agulla horitzontal i metrònom (accent del primer temps opcional). |
 | **Chord Practice** | `chord-practice.html` | Pràctica de canvis d'acords. |
-| **Neo Soul Generator** | `neo-soul-generator.html` | Generador de progressions neo soul. |
+| **Neo Soul Generator** | `neo-soul-generator.html` | Acompanyaments en sis gèneres: neo soul, soul, funk, swing, bebop i balada de jazz. Bateries tocades per bateries reals ([Groove MIDI Dataset](https://magenta.tensorflow.org/datasets/groove), CC BY 4.0), baix caminant, comping per estils, i opció **Sound: Samples** amb instruments gravats ([smplr](https://github.com/danigb/smplr): piano Steinway, contrabaix, bateria VCSL, pianos elèctrics, soundfonts GM). |
 | **Scale Recognizer** | `scale-recognizer.html` | Reconeix l'escala que toques. |
 | **Analitzador espectral** | `analitzador_espectral.html` | Espectre, fonamental i harmònics del micròfon. |
 | **Chord Rodeo / Bass Rodeo** | `guitar-rodeo.html`, `bass-rodeo.html` | Jocs d'acords (guitarra) i de baix. |
