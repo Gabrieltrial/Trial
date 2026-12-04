@@ -736,6 +736,23 @@ class Handler(BaseHTTPRequestHandler):
                 os.replace(tmp, target)
                 self.send_json(200, {"ok": True, "path": target})
                 return
+            if route == "/api/ireal":
+                # the iReal Pro songs loaded in Pattern Practice: patterns/ireal-songs.json
+                size = int(self.headers.get("Content-Length") or 0)
+                if not (0 < size <= 40 * 1024 * 1024):
+                    self.send_json(400, {"error": "Bad list"})
+                    return
+                songs = json.loads(self.rfile.read(size).decode("utf-8")).get("songs")
+                if not isinstance(songs, list):
+                    self.send_json(400, {"error": "Bad list"})
+                    return
+                with PATTERN_LOCK:
+                    PATTERN_DIR.mkdir(parents=True, exist_ok=True)
+                    tmp = PATTERN_DIR / "ireal-songs.json.tmp"
+                    tmp.write_text(json.dumps(songs, ensure_ascii=False), encoding="utf-8")
+                    os.replace(tmp, PATTERN_DIR / "ireal-songs.json")
+                self.send_json(200, {"ok": True, "path": str(PATTERN_DIR / "ireal-songs.json")})
+                return
             if route == "/api/patterns/meta":
                 size = int(self.headers.get("Content-Length") or 0)
                 if not (0 < size <= 20 * 1024 * 1024):
@@ -829,6 +846,12 @@ class Handler(BaseHTTPRequestHandler):
                 if page_id:
                     page_seen(page_id, route == "/api/heartbeat")
                 self.send_json(200, {"ok": True})
+            elif route == "/api/ireal":
+                try:
+                    songs = json.loads((PATTERN_DIR / "ireal-songs.json").read_text(encoding="utf-8"))
+                except Exception:
+                    songs = []
+                self.send_json(200, {"songs": songs, "path": str(PATTERN_DIR / "ireal-songs.json")})
             elif route == "/api/patterns":
                 with PATTERN_LOCK:
                     self.send_json(200, {"patterns": read_pattern_index(), "files": pattern_files()})

@@ -113,6 +113,17 @@
   .ireal .spacer { flex: 1; }
   #irealMatches { margin-top: 8px; }
   #irealInfo { margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .iradd { margin-top: 10px; font-size: 13px; }
+  .iradd summary { cursor: pointer; color: var(--gold); font-weight: 600; padding: 4px 0; }
+  .irway { margin: 10px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+  .irway .muted { font-size: 12px; margin-top: 6px; line-height: 1.45; }
+  .irh { font-weight: 600; margin-bottom: 6px; }
+  .irway textarea { width: 100%; box-sizing: border-box; background: var(--panel); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font: inherit; font-size: 12px; margin-bottom: 6px; }
+  #irealWhere { margin-top: 10px; font-size: 12px; }
+  #irealLib { margin-top: 6px; display: grid; gap: 4px; font-size: 12px; }
+  #irealLib .irl { display: flex; align-items: center; gap: 8px; }
+  #irealLib .irl span { flex: 1; }
+  #irealLib button { padding: 2px 8px; font-size: 11px; }
   .saxrow span { display: flex; align-items: center; gap: 6px; color: var(--text); }
   #aiBtn { margin-top: 6px; align-self: flex-start; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; font-size: 13px; }
   #aiBtn:hover { border-color: var(--gold); }
@@ -235,14 +246,32 @@
         <datalist id="irealTitles"></datalist>
         <button id="irealFind" title="Compara els acords detectats amb tot el tema i troba on és el bucle">Busca el bucle al tema</button>
         <button id="irealUndo" title="Torna a posar els acords detectats de l'àudio">Acords detectats</button>
-        <span class="spacer"></span>
-        <button id="irealWeb" title="El teu ordinador baixa les llistes públiques del web d'iReal Pro (cal el Taller musical engegat amb el servidor)">Baixa les llistes d'iReal Pro</button>
-        <button id="irealLoad" title="Fitxer exportat d'iReal Pro (Share → iReal Pro link / HTML)">Carrega temes d'iReal Pro…</button>
-        <button id="irealPaste" title="Enganxa un enllaç irealb:// copiat d'iReal Pro o del fòrum">Enganxa un enllaç…</button>
-        <input type="file" id="irealFile" accept=".html,.htm,.txt,text/html,text/plain" hidden>
       </div>
       <div id="irealMatches" class="row wrap"></div>
       <div id="irealInfo" class="muted"></div>
+      <details id="irealAdd" class="iradd">
+        <summary>Afegeix temes d'iReal Pro · <span id="irealCount">cap tema carregat</span></summary>
+        <div class="irway">
+          <div class="irh">1 · Les llistes públiques del web d'iReal Pro, automàticament</div>
+          <div class="row wrap"><button id="irealWeb">Baixa les llistes públiques</button></div>
+          <div class="muted">El servidor del Taller musical (l'app del Dock) llegeix la pàgina de llistes d'irealpro.com i n'afegeix tots els temes (estàndards de jazz, bossa, blues…). Tarda uns segons.</div>
+        </div>
+        <div class="irway">
+          <div class="irh">2 · Un enllaç copiat de l'app iReal Pro o del fòrum</div>
+          <textarea id="irealText" rows="3" placeholder="Enganxa aquí (⌘V) un enllaç irealb://…, o l'adreça d'una pàgina del fòrum (https://forums.irealpro.com/…)"></textarea>
+          <div class="row wrap"><button id="irealPaste">Afegeix</button><button id="irealClip">Enganxa el que he copiat</button></div>
+          <div class="muted"><b>A l'app iReal Pro:</b> obre el tema o la llista, toca el botó de compartir i tria l'opció d'enllaç d'iReal Pro (o de copiar); després enganxa-ho aquí.
+          <b>Al fòrum</b> (forums.irealpro.com): cada tema o llista és un enllaç; fes clic dret a l'enllaç → «Copia l'adreça de l'enllaç» i enganxa-la aquí. També pots enganxar l'adreça de tota la pàgina del fòrum (la de dalt del navegador): el Taller hi buscarà tots els enllaços (cal el servidor).</div>
+        </div>
+        <div class="irway">
+          <div class="irh">3 · Un fitxer exportat</div>
+          <div class="row wrap"><button id="irealLoad">Obre un fitxer…</button></div>
+          <div class="muted">A l'app, exporta una llista en format iReal Pro / HTML (per exemple enviant-te-la per correu) i obre aquí el fitxer .html.</div>
+          <input type="file" id="irealFile" accept=".html,.htm,.txt,text/html,text/plain" hidden>
+        </div>
+        <div class="muted" id="irealWhere"></div>
+        <div id="irealLib"></div>
+      </details>
     </div>
     <div id="status"></div>
     <div class="hint">Desa patrons des del Practice Player amb el botó <b>P</b> de cada bucle. Amb el patró aturat, fes clic en un acord per corregir-lo (buit = esborrar-lo). La bateria no es transposa mai; l'acompanyament harmònic i el saxo, sí.</div>
@@ -2479,10 +2508,12 @@ function irealParseText(text) {
     try { body = decodeURIComponent(link.replace(/^ireal(?:b|book):\/\//, '')); } catch (e) { continue; }
     const scrambled = link.startsWith('irealb://');
     const parts = body.split('===');
+    const last = parts[parts.length - 1];
+    const list = parts.length > 1 && last && last.indexOf('=') < 0 ? last.trim() : '';   // the last part is the playlist name
     for (const part of parts) {
-      if (!part || part.indexOf('=') < 0) continue;           // the last part is the playlist name
+      if (!part || part.indexOf('=') < 0) continue;
       const song = irealParseSong(part, scrambled);
-      if (song) songs.push(song);
+      if (song) { song.list = list || 'Temes solts'; songs.push(song); }
     }
   }
   return songs;
@@ -2491,24 +2522,92 @@ function irealParseText(text) {
 // ---------- Real Book chords for a pattern ----------
 let irealSongs = [];
 const normTitle = t => (t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/\bthe\b/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+const songKey = s => normTitle(s.title) + '|' + normTitle(s.composer);
+// saved in this browser (IndexedDB) and, with the helper, in patterns/ireal-songs.json next to the app
 async function loadIreal() {
   try { irealSongs = (await idb.get('ireal-songs')) || []; } catch (e) { irealSongs = []; }
   fillIrealTitles();
+  await PatSync.sync();
+  if (!PatSync.hasHelper()) return;
+  try {
+    const j = await (await fetch(PatSync.base() + '/api/ireal', { cache: 'no-store' })).json();
+    irealWhere = j.path || '';
+    const disk = Array.isArray(j.songs) ? j.songs : [];
+    const byKey = new Map(disk.map(x => [songKey(x), x]));
+    const before = byKey.size;
+    for (const x of irealSongs) byKey.set(songKey(x), x);
+    if (byKey.size !== irealSongs.length) { irealSongs = [...byKey.values()].sort((a, b) => a.title.localeCompare(b.title)); try { await idb.put('ireal-songs', irealSongs); } catch (e) {} }
+    if (byKey.size !== before) saveIrealDisk();
+    fillIrealTitles();
+  } catch (e) {}
+}
+let irealWhere = '';
+async function saveIrealDisk() {
+  if (!PatSync.hasHelper()) return;
+  try {
+    const r = await fetch(PatSync.base() + '/api/ireal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ songs: irealSongs }) });
+    const j = await r.json(); if (j.path) irealWhere = j.path;
+  } catch (e) {}
+  fillIrealTitles();
+}
+async function storeIreal() {
+  try { await idb.put('ireal-songs', irealSongs); } catch (e) {}
+  fillIrealTitles();
+  saveIrealDisk();
+}
+function renderIrealLib() {
+  const box = $('#irealLib'); box.innerHTML = '';
+  const lists = new Map();
+  for (const x of irealSongs) { const k = x.list || 'Temes solts'; lists.set(k, (lists.get(k) || 0) + 1); }
+  for (const [name, n] of [...lists.entries()].sort((a, b) => b[1] - a[1])) {
+    const row = document.createElement('div'); row.className = 'irl';
+    const label = document.createElement('span'); label.textContent = name + ' · ' + n + (n === 1 ? ' tema' : ' temes');
+    const del = document.createElement('button'); del.textContent = 'Treu-la';
+    del.onclick = () => { if (!confirm('Vols treure els ' + n + ' temes de "' + name + '"?')) return; irealSongs = irealSongs.filter(x => (x.list || 'Temes solts') !== name); storeIreal(); setStatus('Llista "' + name + '" treta.'); };
+    row.append(label, del); box.append(row);
+  }
 }
 function fillIrealTitles() {
   const dl = $('#irealTitles'); dl.innerHTML = '';
   for (const s of irealSongs) { const o = document.createElement('option'); o.value = s.title + (s.composer ? ' — ' + s.composer : ''); dl.append(o); }
-  $('#irealInfo').textContent = irealSongs.length ? irealSongs.length + ' temes d\'iReal Pro carregats.' : 'Carrega una llista exportada d\'iReal Pro (Share → iReal Pro link / HTML) o enganxa un enllaç irealb:// per posar els acords originals del tema.';
+  const n = irealSongs.length;
+  $('#irealInfo').textContent = n ? 'Escriu el nom del tema a la casella (en surten ' + n + ' per triar) i prem «Busca el bucle al tema»: el patró agafa els acords del Real Book.' : 'Per posar els acords originals del tema (Real Book), primer afegeix temes d\'iReal Pro aquí sota.';
+  $('#irealCount').textContent = n ? n + (n === 1 ? ' tema carregat' : ' temes carregats') : 'cap tema carregat';
+  $('#irealWhere').textContent = n ? 'On es guarden: en aquest navegador' + (irealWhere ? ' i al disc, a ' + irealWhere : ' (engega el Taller musical amb el servidor perquè també es desin al disc)') + '. Llistes:' : '';
+  if (!n && !$('#irealAdd').open) $('#irealAdd').open = true;
+  renderIrealLib();
 }
 async function addIreal(text) {
   const songs = irealParseText(text);
-  if (!songs.length) { setStatus('No he trobat cap tema d\'iReal Pro en aquest fitxer o enllaç.'); return; }
-  const byKey = new Map(irealSongs.map(s => [normTitle(s.title) + '|' + normTitle(s.composer), s]));
-  for (const s of songs) byKey.set(normTitle(s.title) + '|' + normTitle(s.composer), s);
+  if (!songs.length) { setStatus('No he trobat cap tema d\'iReal Pro en aquest fitxer o enllaç.'); return false; }
+  const byKey = new Map(irealSongs.map(s => [songKey(s), s]));
+  for (const s of songs) byKey.set(songKey(s), s);
   irealSongs = [...byKey.values()].sort((a, b) => a.title.localeCompare(b.title));
-  try { await idb.put('ireal-songs', irealSongs); } catch (e) {}
-  fillIrealTitles(); guessIrealSong();
-  setStatus(songs.length + ' temes afegits (' + irealSongs.length + ' en total).');
+  await storeIreal();
+  guessIrealSong();
+  const lists = [...new Set(songs.map(x => x.list))];
+  setStatus(songs.length + (songs.length === 1 ? ' tema afegit' : ' temes afegits') + ' (' + lists.join(', ') + '). Ara n\'hi ha ' + irealSongs.length + ' en total.');
+  return true;
+}
+// what was pasted: irealb:// links (or a whole page's text), or the address of a page of the forum
+async function addIrealInput(text) {
+  text = (text || '').trim();
+  if (!text) { setStatus('Primer enganxa un enllaç a la capsa.'); return; }
+  if (/ireal(?:b|book):\/\//.test(text)) { if (await addIreal(text)) $('#irealText').value = ''; return; }
+  const url = (text.match(/https?:\/\/\S+/) || [])[0];
+  if (url) {
+    await PatSync.sync();
+    if (!PatSync.hasHelper()) { setStatus('Per llegir una pàgina del fòrum cal el Taller musical engegat amb el servidor. Sense servidor, copia l\'enllaç de cada tema (clic dret → Copia l\'adreça de l\'enllaç).'); return; }
+    setStatus('Llegint la pàgina…');
+    try {
+      const r = await fetch(PatSync.base() + '/api/ireal-fetch?url=' + encodeURIComponent(url.replace(/^http:/, 'https:')), { cache: 'no-store' });
+      const t = await r.text();
+      if (!r.ok) { let m = t; try { m = JSON.parse(t).error; } catch (e) {} throw new Error(m); }
+      if (await addIreal(t.replace(/&amp;/g, '&'))) $('#irealText').value = '';
+    } catch (e) { setStatus(/Only pages/.test(e.message) ? 'Només puc llegir pàgines del web o del fòrum d\'iReal Pro (irealpro.com).' : 'No s\'ha pogut llegir la pàgina: ' + e.message); }
+    return;
+  }
+  setStatus('Això no sembla un enllaç d\'iReal Pro: ha de començar per irealb:// (o ser l\'adreça d\'una pàgina del fòrum d\'iReal Pro).');
 }
 function irealSelected() {
   const v = $('#irealSong').value.trim();
@@ -2610,7 +2709,12 @@ async function downloadIrealLists() {
 $('#irealWeb').onclick = downloadIrealLists;
 $('#irealLoad').onclick = () => $('#irealFile').click();
 $('#irealFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) addIreal(await f.text()); };
-$('#irealPaste').onclick = () => { const t = prompt('Enganxa aquí l\'enllaç irealb:// (d\'iReal Pro o del fòrum):'); if (t) addIreal(t); };
+$('#irealPaste').onclick = () => addIrealInput($('#irealText').value);
+$('#irealText').addEventListener('paste', () => setTimeout(() => addIrealInput($('#irealText').value), 50));
+$('#irealClip').onclick = async () => {
+  try { const t = await navigator.clipboard.readText(); $('#irealText').value = t; addIrealInput(t); }
+  catch (e) { $('#irealText').focus(); setStatus('El navegador no em deixa llegir el porta-retalls: fes clic a la capsa i prem ⌘V.'); }
+};
 $('#irealFind').onclick = () => {
   const p = current(), song = irealSelected();
   if (!p) { setStatus('Tria un patró.'); return; }
