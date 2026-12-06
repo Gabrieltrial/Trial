@@ -222,6 +222,16 @@
   .mc-row button { font: inherit; font-size: .82rem; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--accent); background: rgba(240,201,135,.18); color: var(--ink); cursor: pointer; }
   #myChordsMsg { font-size: .76rem; color: var(--muted); }
   #myChordsMsg.bad { color: #ff9b8a; }
+  .mc-save { display: flex; gap: 6px; margin-top: 10px; }
+  .mc-save input { flex: 1; min-width: 0; background: rgba(0,0,0,.25); color: var(--ink); border: 1px solid rgba(255,255,255,.14); border-radius: 8px; padding: 6px 9px; font: inherit; font-size: .82rem; }
+  .mc-save button, .prog-row button { font: inherit; font-size: .78rem; padding: 5px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.05); color: var(--ink); cursor: pointer; }
+  .mc-save button:hover, .prog-row button:hover { border-color: var(--accent); }
+  .prog-list { display: grid; gap: 4px; margin-top: 6px; max-height: 220px; overflow: auto; }
+  .prog-row { display: flex; align-items: center; gap: 6px; font-size: .8rem; }
+  .prog-row .pn { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .prog-row .pg { color: var(--muted); font-size: .72rem; }
+  .prog-empty { color: var(--muted); font-size: .76rem; }
+  #progWhere { overflow-wrap: anywhere; }
   .mine-item { border-style: dashed !important; border-color: rgba(240,201,135,.35) !important; }
   .mine-item.selected { border-style: solid !important; border-color: var(--accent) !important; background: rgba(240,201,135,.14); }
 
@@ -400,6 +410,13 @@
         <textarea id="myChordsText" rows="3" spellcheck="false" placeholder="Dm7 G7 | Cmaj7 | % | A7b9"></textarea>
         <div class="mc-help">Bars separated by <b>|</b> (or one per line); two or more chords in a bar share it (<i>Dm7 G7</i>); <b>%</b> repeats the bar. Written for <span id="myChordsFor">Bb instruments</span>, like the names shown. Examples: Cmaj7, Dm9, G13, A7b9, Bm7b5, Ebdim7, F#m7, Bb7#9, Gsus, Cm(maj7).</div>
         <div class="mc-row"><button id="myChordsPlay" type="button">&#9654; Play these chords</button><span id="myChordsMsg"></span></div>
+        <div class="mc-save">
+          <input id="progName" type="text" placeholder="Name, e.g. Autumn Leaves A" maxlength="80">
+          <button id="progSave" type="button">&#128190; Save</button>
+        </div>
+        <div class="chord-label" style="margin-top:12px">Saved progressions</div>
+        <div id="progList" class="prog-list"></div>
+        <div id="progWhere" class="mc-help"></div>
       </div>
       <div class="pattern-list" id="patternList"></div>
     </aside>
@@ -1371,7 +1388,16 @@
       // ?debug in the address: every bass note and drum hit is logged in window.__nsgLog (for tests)
       const debugLog = /[?&]debug\b/.test(location.search) ? (window.__nsgLog = []) : null;
       function emitBass(midi, time, velocity, duration, spotlight) {
+        if (bassOct.low && bassOct.normal) {
+          // both octaves: the line as it is, and the same an octave down (when a bass can reach it)
+          if (midi - 12 >= 23) emitBassOne(midi - 12, time, velocity * 0.8, duration, spotlight);
+          emitBassOne(midi, time, velocity * 0.75, duration, spotlight);
+          return;
+        }
         if (bassLow) { midi -= 12; while (midi < 23) midi += 12; }
+        emitBassOne(midi, time, velocity, duration, spotlight);
+      }
+      function emitBassOne(midi, time, velocity, duration, spotlight) {
         if (debugLog) debugLog.push({ k: "bass", t: time, m: midi, bar: totalBars, cell: cellIndex });
         velocity = mixVel("bass", velocity);
         if (velocity <= 0.001) return;
@@ -1451,8 +1477,15 @@
           rootPitchClass: (root + cell.degree + 120) % 12,
           quality: cell.quality,
           bars: cell.bars,
-          spelled: !!progression.keyOfDay
+          spelled: !!progression.keyOfDay,
+          parts: cell.parts ? cell.parts.map(p => ({ at: p.at, rootPitchClass: (root + p.degree + 120) % 12, quality: p.quality, spelled: false })) : null
         }));
+      }
+      // several chords in one bar (typed in "My chords"): the part of the bar each one owns
+      let neoParts = null, neoGuitarVoicings = null;
+      function neoChordAt(step) {
+        if (!neoParts) return currentCell();
+        return (neoParts.find(p => step >= p.from && step < p.to) || neoParts[0]).cell;
       }
 
       let lastOneChordGroove = null;
@@ -1526,7 +1559,7 @@
       function pickProgression() {
         if (isBand()) return pickBandProgression();
         if (selectedStyleIndex === -3) {
-          const mine = myChordsProgression(false);
+          const mine = myChordsProgression(true);
           if (mine) {
             const p = mine.progression;
             return { progression: p, root: mine.root, groove: GROOVES[p.groove], bassLine: BASS_LINES[p.groove], drumProfile: DRUM_PROFILES[p.groove], plan: buildProgressionPlan(p, mine.root) };
@@ -1743,7 +1776,17 @@
       };
 
       // bass octave (mixer): the low octave plays everything an octave down
-      let bassLow = (() => { try { const v = localStorage.getItem("nsg-bassLow"); return v === null ? true : JSON.parse(v); } catch (e) { return true; } })();
+      // bass octaves (mixer): Normal, Low (8vb), or both at once (the line doubled an octave down)
+      const bassOct = (() => {
+        try {
+          const v = JSON.parse(localStorage.getItem("nsg-bassOct"));
+          if (v && (v.normal || v.low)) return { normal: !!v.normal, low: !!v.low };
+          const old = localStorage.getItem("nsg-bassLow");
+          return old === null || JSON.parse(old) ? { normal: false, low: true } : { normal: true, low: false };
+        } catch (e) { return { normal: false, low: true }; }
+      })();
+      // only when the low octave plays alone are the lines built a fourth higher and played an octave down
+      let bassLow = bassOct.low && !bassOct.normal;
       const BL = x => (bassLow ? Math.max(x, 36) : x);
       let BASS_LOW = bassLow ? 36 : 28;
       let BASS_HIGH = bassLow ? 64 : 60;
@@ -1932,7 +1975,7 @@
       function buildBassFeatureBar(cell, nextCell, rootMidi, nextRootMidi, solo, density) {
         const runIndex = solo ? solo.bars : 0;
         const phase = runIndex % 4;
-        const scale = BASS_SCALES[cell.quality];
+        const scale = BASS_SCALES[cell.quality] || scaleOf(cell);   // chords typed by hand: the scale of the chord
         const chordOffsets = [0, bassToneOffset(cell.quality, "3"), 7, bassToneOffset(cell.quality, "7")].map(offset => offset % 12);
         const pool = [];
         for (let octave = -2; octave <= 2; octave += 1) {
@@ -2070,7 +2113,7 @@
       ];
 
       function buildLeadLick(cell, density, motif, answering, lastMidi) {
-        const scale = BASS_SCALES[cell.quality];
+        const scale = BASS_SCALES[cell.quality] || scaleOf(cell);   // chords typed by hand: the scale of the chord
         const root = cell.rootPitchClass;
         const relative = midi => (((midi - root) % 12) + 12) % 12;
         const pool = [];
@@ -2507,6 +2550,7 @@
           const cell = currentCell();
           const intervals = QUALITIES[cell.quality].intervals;
           const barDuration = sec16 * SIXTEENTHS_PER_BAR;
+          neoParts = cell.parts ? cell.parts.map((p, i, a) => ({ from: p.at, to: i + 1 < a.length ? a[i + 1].at : 16, cell: p })) : null;
 
           // Piano: rootless close voicing, re-struck every bar (unless it is
           // out), with comping hits that follow the tempo: sparse when fast,
@@ -2518,7 +2562,14 @@
               currentAnchorMidi = voicing.reduce((a, b) => a + b, 0) / voicing.length;
             }
             const chordDuration = barDuration * Math.min(2, cell.bars) * 0.95;
-            voicing.forEach(midi => emitPiano(midi, hitTime, bassMode === "feature" ? 0.7 : 0.85, chordDuration));
+            if (neoParts) {
+              // each chord of the bar on its own beat, held until the next one
+              neoParts.forEach(p => {
+                const v = voiceRootless(p.cell.rootPitchClass, QUALITIES[p.cell.quality].intervals, currentAnchorMidi);
+                if (v.length) currentAnchorMidi = v.reduce((a, b) => a + b, 0) / v.length;
+                v.forEach(midi => emitPiano(midi, hitTime + p.from * sec16, bassMode === "feature" ? 0.7 : 0.85, (p.to - p.from) * sec16 * 0.95));
+              });
+            } else voicing.forEach(midi => emitPiano(midi, hitTime, bassMode === "feature" ? 0.7 : 0.85, chordDuration));
             if (pianoMode === "full") {
               if (barDensity < -0.35) {
                 if (Math.random() < 0.3) barCompSteps.push(8);
@@ -2535,7 +2586,13 @@
           // change always lands on a clean pad boundary).
           const barsLeftInCell = Math.max(1, Math.ceil(cell.bars - barsElapsedInCell));
           const barsToPhraseEnd = 4 - barInPhrase;
-          if (stringsOn && (barsElapsedInCell === 0 || barInPhrase === 0)) {
+          if (stringsOn && neoParts) {
+            neoParts.forEach(p => {
+              const v = voiceRootless(p.cell.rootPitchClass, QUALITIES[p.cell.quality].intervals, currentStringsAnchor);
+              if (v.length) currentStringsAnchor = v.reduce((a, b) => a + b, 0) / v.length;
+              v.forEach(midi => emitStrings(midi, hitTime + p.from * sec16, 0.55, (p.to - p.from) * sec16 * 0.98));
+            });
+          } else if (stringsOn && (barsElapsedInCell === 0 || barInPhrase === 0)) {
             const padDuration = barDuration * Math.min(barsLeftInCell, barsToPhraseEnd) * 0.98;
             const padVoicing = voiceRootless(cell.rootPitchClass, intervals, currentStringsAnchor);
             if (padVoicing.length) {
@@ -2556,6 +2613,21 @@
           if (bassMode === "off") {
             currentBassEvents = [];
             bassSolo = null;
+          } else if (neoParts) {
+            // a bass bar for each chord, each one kept to its part of the bar
+            let prevRoot = rootMidi;
+            currentBassEvents = neoParts.flatMap((p, i) => {
+              const nc = i + 1 < neoParts.length ? neoParts[i + 1].cell : nextCell;
+              const r = nearestBassRoot(p.cell.rootPitchClass, prevRoot);
+              const nr = nearestBassRoot(nc.rootPitchClass, r);
+              prevRoot = r;
+              const evs = buildBassBar(p.cell, nc, r, nr, activeProgression.bassLine, barInPhrase, currentBarIsFill && i === neoParts.length - 1, barDensity)
+                .filter(e => e.step >= p.from && e.step < p.to);
+              if (!evs.some(e => e.step === p.from)) evs.unshift({ step: p.from, midi: r, velocity: 0.85, length: Math.min(3, p.to - p.from) });
+              return evs.map(e => Object.assign({}, e, { length: Math.min(e.length, p.to - e.step) }));
+            });
+            lastBassRoot = prevRoot;
+            bassSolo = null;
           } else if (bassMode === "feature") {
             const feature = buildBassFeatureBar(cell, nextCell, rootMidi, nextRootMidi, bassSolo, barDensity);
             currentBassEvents = feature.events;
@@ -2573,11 +2645,12 @@
               currentGuitarAnchor = guitarNotes.reduce((a, b) => a + b, 0) / guitarNotes.length;
               guitarVoicing = guitarNotes;
               guitarEvents = buildGuitarBar(activeProgression.progression.groove, phraseGuitarVariant, barDensity);
+              neoGuitarVoicings = neoParts ? neoParts.map(p => voiceRootless(p.cell.rootPitchClass, QUALITIES[p.cell.quality].intervals, currentGuitarAnchor)) : null;
             }
           }
           // A short lead lick: the 2nd bar of the phrase states it, the 4th answers.
           leadEvents = [];
-          if (leadOn) {
+          if (leadOn && !neoParts) {
             const lick = buildLeadLick(cell, barDensity, leadMotif, barInPhrase === 3, lastLeadMidi);
             leadEvents = lick.events;
             leadMotif = lick.motif;
@@ -2586,7 +2659,7 @@
         }
 
         if (barCompSteps.includes(step)) {
-          const cell = currentCell();
+          const cell = neoChordAt(step);
           const voicing = voiceRootless(cell.rootPitchClass, QUALITIES[cell.quality].intervals, currentAnchorMidi);
           const velocity = step === 6 ? 0.4 : 0.32;
           voicing.forEach(midi => emitPiano(midi, hitTime, velocity, sec16 * 2));
@@ -2600,13 +2673,15 @@
 
         guitarEvents.forEach(event => {
           if (event.step !== step || !guitarVoicing.length) return;
+          // with several chords in the bar, the voicing of the chord sounding at this step
+          const gv = neoParts && neoGuitarVoicings ? (neoGuitarVoicings[neoParts.findIndex(p => step >= p.from && step < p.to)] || neoGuitarVoicings[0]) : guitarVoicing;
           if (event.type === "a") {
             // Slow arpeggio: the notes of the voicing one after another.
-            guitarVoicing.forEach((midi, i) => emitGuitar(midi, hitTime + i * 2 * sec16, event.velocity, sec16 * 6, false));
+            gv.forEach((midi, i) => emitGuitar(midi, hitTime + i * 2 * sec16, event.velocity, sec16 * 6, false));
             return;
           }
           const muted = event.type === "m";
-          const notes = muted ? guitarVoicing.slice(0, 3) : guitarVoicing;
+          const notes = muted ? gv.slice(0, 3) : gv;
           const spread = event.type === "r" ? 0.028 : 0.009;
           const duration = muted ? 0.07 : event.length * sec16 * 0.92;
           notes.forEach((midi, i) => emitGuitar(midi, hitTime + i * spread, event.velocity * (1 - i * 0.03), duration, muted));
@@ -2719,6 +2794,7 @@
         } else if (step % 4 === 0) {
           updateBeatDots(step / 4);
         }
+        if (step > 0 && neoParts) { const p = neoParts.find(x => x.from === step); if (p) chordNameEl.textContent = chordSymbolFor(p.cell); }
       }
 
       function updateBeatDots(beatIndex) {
@@ -3246,9 +3322,14 @@
         return [0, 2, 4, 5, 7, 9, 11];
       }
       let BASS_LO = bassLow ? 35 : 28, BASS_HI = bassLow ? 60 : 55;
+      function setBassOct(normal, low) {
+        if (!normal && !low) return;                     // one of the two always plays
+        bassOct.normal = normal; bassOct.low = low;
+        try { localStorage.setItem("nsg-bassOct", JSON.stringify(bassOct)); } catch (e) {}
+        setBassLow(low && !normal);
+      }
       function setBassLow(on) {
         bassLow = on;
-        try { localStorage.setItem("nsg-bassLow", JSON.stringify(on)); } catch (e) {}
         BASS_LOW = on ? 36 : 28; BASS_HIGH = on ? 64 : 60;
         BASS_LO = on ? 35 : 28; BASS_HI = on ? 60 : 55;
         band.bassPrev = on ? 43 : 40;
@@ -4239,13 +4320,20 @@
         const oct = document.createElement("div");
         oct.className = "mix-row mix-oct";
         const on = document.createElement("span"); on.textContent = "Bass octave";
+        on.title = "Tap one or both: with both on, the bass line is doubled an octave down";
         const btns = document.createElement("div"); btns.className = "mix-seg";
-        [["Normal", false], ["Low (8vb)", true]].forEach(([label, value]) => {
+        [["Normal", "normal"], ["Low (8vb)", "low"]].forEach(([label, key]) => {
           const b = document.createElement("button");
           b.type = "button"; b.textContent = label;
-          b.className = bassLow === value ? "on" : "";
-          b.title = value ? "The bass an octave lower (down to B0, like a 5-string bass)" : "The bass in its usual register";
-          b.addEventListener("click", () => { setBassLow(value); renderMixer(); });
+          b.className = bassOct[key] ? "on" : "";
+          b.setAttribute("aria-pressed", String(bassOct[key]));
+          b.title = key === "low" ? "The bass an octave lower (down to B0, like a 5-string bass); with Normal on too, both octaves" : "The bass in its usual register; with Low on too, both octaves";
+          b.addEventListener("click", () => {
+            const next = { normal: bassOct.normal, low: bassOct.low };
+            next[key] = !next[key];
+            setBassOct(next.normal, next.low);
+            renderMixer();
+          });
           btns.appendChild(b);
         });
         oct.append(on, btns);
@@ -4488,6 +4576,95 @@
         });
       }
 
+      // ---- saved progressions: on the disk through the Taller musical server
+      // (~/Documents/AI/fitxers_claude/practice_player/Progressions), or in this browser without it
+      let progBase;            // undefined: not looked for yet; null: no server
+      let progs = [], progDir = "";
+      async function progHelper() {
+        if (progBase !== undefined) return progBase;
+        for (const b of ["", "http://127.0.0.1:8765"]) {
+          try {
+            const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 2000);
+            const r = await fetch(b + "/api/progressions", { cache: "no-store", signal: ctl.signal });
+            clearTimeout(timer);
+            if (r.ok) { progBase = b; return b; }
+          } catch (e) {}
+        }
+        progBase = null;
+        return null;
+      }
+      async function loadProgList() {
+        const b = await progHelper();
+        progs = store.get("progs", []); progDir = "";
+        if (b !== null) {
+          try { const j = await (await fetch(b + "/api/progressions", { cache: "no-store" })).json(); progs = j.progressions || []; progDir = j.dir || ""; } catch (e) {}
+        }
+        renderProgList();
+      }
+      function renderProgList() {
+        const box = document.querySelector("#progList");
+        box.innerHTML = "";
+        if (!progs.length) box.innerHTML = '<div class="prog-empty">None yet: type some chords, give them a name and press Save.</div>';
+        progs.forEach(p => {
+          const row = document.createElement("div"); row.className = "prog-row";
+          const name = document.createElement("span"); name.className = "pn"; name.textContent = p.name; name.title = p.text;
+          const g = document.createElement("span"); g.className = "pg"; g.textContent = p.genre && GENRES[p.genre] ? GENRES[p.genre].label : "";
+          const load = document.createElement("button"); load.type = "button"; load.textContent = "Load";
+          load.title = "Put these chords in the box (then press Play)";
+          load.addEventListener("click", () => {
+            document.querySelector("#myChordsText").value = p.text;
+            document.querySelector("#progName").value = p.name;
+            checkMyChords();
+            document.querySelector("#myChordsMsg").textContent = `"${p.name}" loaded: press Play`;
+          });
+          const del = document.createElement("button"); del.type = "button"; del.textContent = "\u2715"; del.title = "Delete it";
+          del.addEventListener("click", () => deleteProg(p.name));
+          row.append(name, g, load, del);
+          box.appendChild(row);
+        });
+        document.querySelector("#progWhere").textContent = progDir
+          ? `Saved on the disk, in ${progDir} (one .txt file each, you can also edit them there).`
+          : "Saved in this browser only: open the Taller musical app (with its server) to save them on the disk.";
+      }
+      async function saveProg() {
+        const text = document.querySelector("#myChordsText").value.trim();
+        const { bars, bad } = checkMyChords();
+        if (!bars.length || bad.length) { document.querySelector("#myChordsMsg").textContent = bad.length ? "Fix the chords first." : "Type some chords first."; return; }
+        let name = document.querySelector("#progName").value.trim();
+        if (!name) { name = text.split("|")[0].trim().slice(0, 30); document.querySelector("#progName").value = name; }
+        const entry = { name, text, genre };
+        const b = await progHelper();
+        if (b !== null) {
+          try {
+            const r = await fetch(b + "/api/progressions/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(entry) });
+            const j = await r.json();
+            if (!r.ok) throw new Error(j.error || "could not save");
+            progs = j.progressions; progDir = j.dir;
+            renderProgList();
+            document.querySelector("#myChordsMsg").textContent = `Saved "${name}"`;
+            return;
+          } catch (e) { document.querySelector("#myChordsMsg").textContent = "Could not save on the disk (" + e.message + "): saved in this browser."; }
+        }
+        const local = store.get("progs", []).filter(p => p.name !== name);
+        local.push(entry); local.sort((x, y) => x.name.localeCompare(y.name));
+        store.set("progs", local);
+        progs = local;
+        renderProgList();
+        if (b === null) document.querySelector("#myChordsMsg").textContent = `Saved "${name}" in this browser`;
+      }
+      async function deleteProg(name) {
+        if (!confirm(`Delete "${name}"?`)) return;
+        const b = await progHelper();
+        if (b !== null && progDir) {
+          try {
+            const r = await fetch(b + "/api/progressions/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+            const j = await r.json(); progs = j.progressions || []; renderProgList(); return;
+          } catch (e) {}
+        }
+        progs = store.get("progs", []).filter(p => p.name !== name);
+        store.set("progs", progs);
+        renderProgList();
+      }
       function showMyChords(on) {
         const box = document.querySelector("#myChordsBox");
         box.hidden = !on;
@@ -4495,6 +4672,7 @@
           document.querySelector("#myChordsText").value = store.get("mychords", "");
           document.querySelector("#myChordsFor").textContent = instruments[instrumentIndex].label === "C" ? "concert pitch (C)" : instruments[instrumentIndex].label + " instruments";
           checkMyChords();
+          loadProgList();
         }
       }
       function checkMyChords() {
@@ -4517,6 +4695,8 @@
       }
       function listenPatternList() {
         document.querySelector("#myChordsPlay").addEventListener("click", playMyChords);
+        document.querySelector("#progSave").addEventListener("click", saveProg);
+        document.querySelector("#progName").addEventListener("keydown", e => { if (e.key === "Enter") saveProg(); });
         document.querySelector("#myChordsText").addEventListener("input", checkMyChords);
         document.querySelector("#myChordsText").addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) playMyChords(); });
         patternListEl.addEventListener("click", event => {

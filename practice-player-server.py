@@ -510,6 +510,30 @@ def start_analysis(body, sr, parts):
 # Kept on disk next to this script, so they survive the browser: patterns/index.json
 # (the list) and patterns/<id>.<part>.f32 (audio: channel L then R, float32).
 PATTERN_DIR = HERE / "patterns"
+# chord progressions typed in the Neo Soul Generator ("My chords"), one .txt file each
+PROGRESSION_DIR = Path(os.environ.get("PRACTICE_PLAYER_PROGRESSIONS") or
+                       (Path.home() / "Documents" / "AI" / "fitxers_claude" / "practice_player" / "Progressions"))
+
+
+def progression_file(name):
+    clean = "".join(c for c in (name or "").strip() if c.isalnum() or c in " -_.,'()#+&").strip(" .")[:80]
+    if not clean:
+        raise RuntimeError("Give the progression a name.")
+    return PROGRESSION_DIR / (clean + ".txt")
+
+
+def read_progressions():
+    out = []
+    if PROGRESSION_DIR.is_dir():
+        for f in sorted(PROGRESSION_DIR.glob("*.txt"), key=lambda x: x.stem.lower()):
+            try:
+                lines = f.read_text(encoding="utf-8").splitlines()
+            except Exception:
+                continue
+            genre = next((l.split(":", 1)[1].strip() for l in lines if l.lower().startswith("# genre:")), "")
+            chords = "\n".join(l for l in lines if not l.startswith("#")).strip()
+            out.append({"name": f.stem, "text": chords, "genre": genre, "updated": f.stat().st_mtime})
+    return out
 PATTERN_LOCK = threading.Lock()
 PATTERN_PARTS = ("harm", "drums", "sax")
 
@@ -736,6 +760,23 @@ class Handler(BaseHTTPRequestHandler):
                 os.replace(tmp, target)
                 self.send_json(200, {"ok": True, "path": target})
                 return
+            if route in ("/api/progressions/save", "/api/progressions/delete"):
+                size = int(self.headers.get("Content-Length") or 0)
+                if not (0 < size <= 200 * 1024):
+                    self.send_json(400, {"error": "Bad request"})
+                    return
+                data = json.loads(self.rfile.read(size).decode("utf-8"))
+                path = progression_file(str(data.get("name", "")))
+                if route.endswith("delete"):
+                    path.unlink(missing_ok=True)
+                else:
+                    PROGRESSION_DIR.mkdir(parents=True, exist_ok=True)
+                    head = "# Taller musical - chord progression (bars separated by |)\n"
+                    if data.get("genre"):
+                        head += "# genre: " + str(data["genre"])[:40] + "\n"
+                    path.write_text(head + str(data.get("text", "")).strip() + "\n", encoding="utf-8")
+                self.send_json(200, {"ok": True, "dir": str(PROGRESSION_DIR), "progressions": read_progressions()})
+                return
             if route == "/api/ireal":
                 # the iReal Pro songs loaded in Pattern Practice: patterns/ireal-songs.json
                 size = int(self.headers.get("Content-Length") or 0)
@@ -846,6 +887,8 @@ class Handler(BaseHTTPRequestHandler):
                 if page_id:
                     page_seen(page_id, route == "/api/heartbeat")
                 self.send_json(200, {"ok": True})
+            elif route == "/api/progressions":
+                self.send_json(200, {"dir": str(PROGRESSION_DIR), "progressions": read_progressions()})
             elif route == "/api/ireal":
                 try:
                     songs = json.loads((PATTERN_DIR / "ireal-songs.json").read_text(encoding="utf-8"))
