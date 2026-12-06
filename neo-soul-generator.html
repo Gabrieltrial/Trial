@@ -200,6 +200,10 @@
   .mix-row input { width: 100%; accent-color: var(--accent); }
   .mix-row output { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
   .mix-hint { color: var(--muted); font-size: .72rem; margin-top: 4px; }
+  .mix-oct { grid-template-columns: 92px 1fr; }
+  .mix-seg { display: flex; gap: 4px; }
+  .mix-seg button { flex: 1; font-size: .74rem; padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.04); color: var(--ink); cursor: pointer; }
+  .mix-seg button.on { border-color: var(--accent); background: rgba(240,201,135,.18); }
   .genre-btn {
     font-size: .8rem; color: var(--ink); padding: 6px 11px; border-radius: 999px;
     background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.12); cursor: pointer;
@@ -209,6 +213,17 @@
   .fusion-row { padding: 8px 8px 2px; margin-top: 8px; border-radius: 10px; background: rgba(255,255,255,.03); }
   .fusion-row[hidden] { display: none; }
   .genre-btn.sub { font-size: .76rem; padding: 5px 10px; }
+
+  .mychords { margin: 10px 0 4px; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,.04); border: 1px solid rgba(240,201,135,.35); }
+  .mychords[hidden] { display: none; }
+  .mychords textarea { width: 100%; box-sizing: border-box; margin-top: 6px; background: rgba(0,0,0,.25); color: var(--ink); border: 1px solid rgba(255,255,255,.14); border-radius: 8px; padding: 8px 10px; font: inherit; font-size: .9rem; resize: vertical; }
+  .mc-help { color: var(--muted); font-size: .74rem; line-height: 1.45; margin-top: 6px; }
+  .mc-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+  .mc-row button { font: inherit; font-size: .82rem; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--accent); background: rgba(240,201,135,.18); color: var(--ink); cursor: pointer; }
+  #myChordsMsg { font-size: .76rem; color: var(--muted); }
+  #myChordsMsg.bad { color: #ff9b8a; }
+  .mine-item { border-style: dashed !important; border-color: rgba(240,201,135,.35) !important; }
+  .mine-item.selected { border-style: solid !important; border-color: var(--accent) !important; background: rgba(240,201,135,.14); }
 
   .pattern-groove {
     color: var(--muted);
@@ -380,6 +395,12 @@
       <div class="genre-row" id="genreRow"></div>
       <div class="genre-row fusion-row" id="fusionRow" hidden></div>
       <div class="chord-label" style="margin-top:14px">Style (tap to choose; starts on the key of the day)</div>
+      <div class="mychords" id="myChordsBox" hidden>
+        <div class="chord-label">My chords</div>
+        <textarea id="myChordsText" rows="3" spellcheck="false" placeholder="Dm7 G7 | Cmaj7 | % | A7b9"></textarea>
+        <div class="mc-help">Bars separated by <b>|</b> (or one per line); two or more chords in a bar share it (<i>Dm7 G7</i>); <b>%</b> repeats the bar. Written for <span id="myChordsFor">Bb instruments</span>, like the names shown. Examples: Cmaj7, Dm9, G13, A7b9, Bm7b5, Ebdim7, F#m7, Bb7#9, Gsus, Cm(maj7).</div>
+        <div class="mc-row"><button id="myChordsPlay" type="button">&#9654; Play these chords</button><span id="myChordsMsg"></span></div>
+      </div>
       <div class="pattern-list" id="patternList"></div>
     </aside>
   </div>
@@ -439,7 +460,13 @@
         m7b5: { symbol: "m7(\u266d5)", intervals: [0, 3, 6, 10] },
         dim7: { symbol: "dim7", intervals: [0, 3, 6, 9] },
         dom7: { symbol: "7", intervals: [0, 4, 10, 14, 21] },
-        dom7s9: { symbol: "7(\u266f9)", intervals: [0, 4, 10, 15] }
+        dom7s9: { symbol: "7(\u266f9)", intervals: [0, 4, 10, 15] },
+        // for chords typed by hand
+        min: { symbol: "m", intervals: [0, 3, 7, 12] },
+        dim: { symbol: "dim", intervals: [0, 3, 6, 12] },
+        aug: { symbol: "+", intervals: [0, 4, 8, 12] },
+        dom7s5: { symbol: "7(\u266f5)", intervals: [0, 4, 8, 10] },
+        mmaj7: { symbol: "m(maj7)", intervals: [0, 3, 7, 11, 14] }
       };
 
       // Named groove profiles: each is a distinct drum feel (kick-pattern
@@ -1344,6 +1371,7 @@
       // ?debug in the address: every bass note and drum hit is logged in window.__nsgLog (for tests)
       const debugLog = /[?&]debug\b/.test(location.search) ? (window.__nsgLog = []) : null;
       function emitBass(midi, time, velocity, duration, spotlight) {
+        if (bassLow) { midi -= 12; while (midi < 23) midi += 12; }
         if (debugLog) debugLog.push({ k: "bass", t: time, m: midi, bar: totalBars, cell: cellIndex });
         velocity = mixVel("bass", velocity);
         if (velocity <= 0.001) return;
@@ -1428,8 +1456,82 @@
       }
 
       let lastOneChordGroove = null;
+      // ---- chords typed by the player ("My chords") ----
+      // "Dm7 G7 | Cmaj7 | % | A7b9": bars separated by |, several chords share a bar, % repeats
+      // the bar; written for the selected instrument (converted to concert pitch here)
+      const QUALITY_WORDS = [
+        [/^(maj7|ma7|M7|\u0394|\u03947|j7)$/, "maj7"], [/^(maj9|M9|\u03949)$/, "maj9"], [/^(maj7#11|\u0394#11|maj7\(#11\)|\u03947#11)$/, "maj7s11"],
+        [/^(6|maj6|M6)$/, "six"], [/^(69|6\/9|6add9)$/, "six9"], [/^(|maj|M|major)$/, "maj"],
+        [/^(m|min|-|mi)$/, "min"], [/^(m7|min7|-7|mi7)$/, "m7"], [/^(m9|min9|-9)$/, "m9"], [/^(m11|min11|-11)$/, "m11"],
+        [/^(m6|min6|-6)$/, "m6"], [/^(m69|m6\/9|-69)$/, "m6_9"], [/^(m7b5|min7b5|-7b5|\u00f8|\u00f87|m7\(b5\))$/, "m7b5"],
+        [/^(mmaj7|m\(maj7\)|mM7|-\u0394|-maj7|m\u0394)$/, "mmaj7"],
+        [/^(dim|o|\u00b0)$/, "dim"], [/^(dim7|o7|\u00b07)$/, "dim7"], [/^(aug|\+|#5)$/, "aug"], [/^(7#5|7\+|\+7|aug7)$/, "dom7s5"],
+        [/^(7)$/, "dom7"], [/^(9)$/, "dom9"], [/^(13|7\(13\))$/, "dom13"], [/^(7b9|7\(b9\)|7alt|alt|7b9b13|7#9b9)$/, "dom7b9"],
+        [/^(7#9|7\(#9\))$/, "dom7s9"], [/^(9sus|9sus4|7sus|7sus4|sus|sus4|11)$/, "dom9sus"], [/^(4ths|quartal)$/, "quartal"]
+      ];
+      const LETTER_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+      function parseChordSymbol(token) {
+        const m = /^([A-Ga-g])([#b\u266f\u266d]?)(.*?)(\/[A-Ga-g][#b\u266f\u266d]?)?$/.exec(token.trim());
+        if (!m) return null;
+        let pc = LETTER_PC[m[1].toUpperCase()];
+        if (m[2] === "#" || m[2] === "\u266f") pc += 1;
+        if (m[2] === "b" || m[2] === "\u266d") pc -= 1;
+        const q = m[3].replace(/\u266d/g, "b").replace(/\u266f/g, "#").replace(/\s/g, "");
+        let quality = null;
+        for (const [re, key] of QUALITY_WORDS) if (re.test(q)) { quality = key; break; }
+        if (!quality) {                                  // something richer: the nearest family
+          if (/^(m|min|-)(?!aj)/.test(q)) quality = /b5/.test(q) ? "m7b5" : "m7";
+          else if (/maj|\u0394|M7/.test(q)) quality = "maj7";
+          else if (/dim|o|\u00b0/.test(q)) quality = "dim7";
+          else if (/sus/.test(q)) quality = "dom9sus";
+          else if (/b9|alt/.test(q)) quality = "dom7b9";
+          else if (/#9/.test(q)) quality = "dom7s9";
+          else if (/13/.test(q)) quality = "dom13";
+          else if (/7|9|11/.test(q)) quality = "dom7";
+          else return null;
+        }
+        return { pc: pcOf(pc), quality };
+      }
+      function parseMyChords(text) {
+        const off = instruments[instrumentIndex].writtenOffset;
+        const raw = (text || "").replace(/\n/g, " | ").split("|").map(b => b.trim()).filter(Boolean);
+        const hasBars = /\|/.test(text || "") || /\n/.test((text || "").trim());
+        const bars = [], bad = [];
+        const groups = hasBars ? raw : raw.join(" ").split(/\s+/).filter(Boolean);   // no bars: one chord per bar
+        for (const g of groups) {
+          if (g === "%" && bars.length) { bars.push(bars[bars.length - 1]); continue; }
+          const chords = g.split(/\s+/).filter(Boolean).map(tok => {
+            const c = parseChordSymbol(tok);
+            if (!c) bad.push(tok);
+            return c && { pc: pcOf(c.pc - off), quality: c.quality };
+          }).filter(Boolean);
+          if (chords.length) bars.push(chords);
+        }
+        return { bars, bad };
+      }
+      function myChordsProgression(forBand) {
+        const { bars } = parseMyChords(store.get("mychords", ""));
+        if (!bars.length) return null;
+        const root = bars[0][0].pc, m = forBand ? meterOf() : { steps: 16, beatSteps: 4, dots: 4 };
+        const cells = bars.map(chords => {
+          const first = { degree: pcOf(chords[0].pc - root), quality: chords[0].quality, bars: 1 };
+          if (chords.length === 1 || !forBand) return first;
+          // several chords in a bar: they share its beats
+          const parts = chords.map((c, i) => ({ at: Math.round(i * m.dots / chords.length) * m.beatSteps, degree: pcOf(c.pc - root), quality: c.quality }));
+          return Object.assign(first, { parts });
+        });
+        return { root, progression: { name: "My chords", custom: true, groove: "dillaPocket", cells } };
+      }
+
       function pickProgression() {
         if (isBand()) return pickBandProgression();
+        if (selectedStyleIndex === -3) {
+          const mine = myChordsProgression(false);
+          if (mine) {
+            const p = mine.progression;
+            return { progression: p, root: mine.root, groove: GROOVES[p.groove], bassLine: BASS_LINES[p.groove], drumProfile: DRUM_PROFILES[p.groove], plan: buildProgressionPlan(p, mine.root) };
+          }
+        }
         let progression, root;
         if (selectedStyleIndex === -2) {
           const pool = Object.keys(GROOVES).filter(g => g !== lastOneChordGroove);
@@ -1640,15 +1742,18 @@
         }
       };
 
-      const BASS_LOW = 28;
-      const BASS_HIGH = 60;
+      // bass octave (mixer): the low octave plays everything an octave down
+      let bassLow = (() => { try { const v = localStorage.getItem("nsg-bassLow"); return v === null ? true : JSON.parse(v); } catch (e) { return true; } })();
+      const BL = x => (bassLow ? Math.max(x, 36) : x);
+      let BASS_LOW = bassLow ? 36 : 28;
+      let BASS_HIGH = bassLow ? 64 : 60;
 
       // The octave of a chord root nearest to where the bass line just was, so
       // the line moves smoothly instead of leaping around the register.
       function nearestBassRoot(pitchClass, referenceMidi) {
         let best = null;
-        for (let midi = 24 + pitchClass; midi <= 52; midi += 12) {
-          if (midi < 31) continue;
+        for (let midi = 24 + pitchClass; midi <= (bassLow ? 57 : 52); midi += 12) {
+          if (midi < BL(31)) continue;
           if (best === null || Math.abs(midi - referenceMidi) < Math.abs(best - referenceMidi)) best = midi;
         }
         return best;
@@ -1833,7 +1938,7 @@
         for (let octave = -2; octave <= 2; octave += 1) {
           scale.forEach(offset => {
             const midi = rootMidi + octave * 12 + offset;
-            if (midi >= BASS_LOW && midi <= 60) pool.push(midi);
+            if (midi >= BASS_LOW && midi <= BASS_HIGH) pool.push(midi);
           });
         }
         pool.sort((a, b) => a - b);
@@ -2882,7 +2987,9 @@
       function pickBandProgression() {
         const g = GENRES[genre], list = BAND_PROGRESSIONS[genre];
         let progression, root;
-        if (selectedStyleIndex === -2) { progression = g.day; root = dayKey.pc; }
+        const mine = selectedStyleIndex === -3 ? myChordsProgression(true) : null;
+        if (mine) { progression = mine.progression; root = mine.root; }
+        else if (selectedStyleIndex === -2) { progression = g.day; root = dayKey.pc; }
         else {
           progression = selectedStyleIndex >= 0 && list[selectedStyleIndex] ? list[selectedStyleIndex] : pick(list);
           root = rand(12);
@@ -3133,7 +3240,14 @@
         if (has(10) || has(5)) return [0, 2, 4, 5, 7, 9, 10];                                      // mixolydian
         return [0, 2, 4, 5, 7, 9, 11];
       }
-      const BASS_LO = 28, BASS_HI = 55;
+      let BASS_LO = bassLow ? 35 : 28, BASS_HI = bassLow ? 60 : 55;
+      function setBassLow(on) {
+        bassLow = on;
+        try { localStorage.setItem("nsg-bassLow", JSON.stringify(on)); } catch (e) {}
+        BASS_LOW = on ? 36 : 28; BASS_HIGH = on ? 64 : 60;
+        BASS_LO = on ? 35 : 28; BASS_HI = on ? 60 : 55;
+        band.bassPrev = on ? 43 : 40;
+      }
       function scaleNotes(cell) {
         const sc = scaleOf(cell), out = [];
         for (let m = BASS_LO; m <= BASS_HI; m++) if (sc.includes(pcOf(m - cell.rootPitchClass))) out.push(m);
@@ -3159,7 +3273,7 @@
         let fig = pick(pool.filter(f => f !== band.lastWalk).length ? pool.filter(f => f !== band.lastWalk) : pool);
         // the octave of the root follows the figure: room to go up, or room to come down
         const up = ["scaleUp", "arpUp", "chromatic"].includes(fig) || (fig === "leadIn" && Math.random() < 0.5);
-        let root = nearestIn(cell.rootPitchClass, prev, 31, 50);
+        let root = nearestIn(cell.rootPitchClass, prev, BL(31), 50);
         if (up && root > 43) root -= 12;
         if (!up && root < 36 && fig !== "leadIn") root += 12;
         if (root < BASS_LO) root += 12;
@@ -3171,6 +3285,7 @@
           if (r < 0.8) return tgt + (tgt > from ? -2 : 2);                 // a whole step
           return tgt + 7 <= BASS_HI ? tgt + 7 : tgt - 5;                     // the dominant
         };
+        if (beats < 2) { band.lastWalk = "one"; return [root]; }
         if (beats === 3) {
           const tgt = tgtNear(root), dir = tgt >= root ? 1 : -1;
           const mids = [stepFrom(notes, root, dir), stepFrom(notes, root, dir, 2), root + third(cell), root + fifth(cell)].filter(x => x != null && x >= BASS_LO && x <= BASS_HI && x !== root);
@@ -3225,7 +3340,7 @@
         // a busy drummer gets a busier bass (runs, chromatic notes, skips); a quiet one, a simpler line
         const busy = clamp(drums.busy / 8, 0, 1);
         segments.forEach((seg, si) => {
-          const beats = (seg.to - seg.from) / 4, b0 = seg.from / 4;
+          const beats = Math.round((seg.to - seg.from) / 4), b0 = seg.from / 4;
           const target = si + 1 < segments.length ? segments[si + 1].cell : next;
           const last = si === segments.length - 1;
           band.walkMood = drums.fill && last ? "fill" : (busy > 0.6 ? "busy" : (busy < 0.2 ? "calm" : "normal"));
@@ -3258,10 +3373,10 @@
         segments.forEach((seg, si) => {
           const beats = (seg.to - seg.from) / 4, b0 = seg.from / 4;
           const target = si + 1 < segments.length ? segments[si + 1].cell : next;
-          const root = nearestIn(seg.cell.rootPitchClass, prev, 31, 50);
+          const root = nearestIn(seg.cell.rootPitchClass, prev, BL(31), 50);
           bass(b0, root, 1.9, 0.64);
           if (beats === 4) {
-            const tgt = nearestIn(target.rootPitchClass, root, 31, 50);
+            const tgt = nearestIn(target.rootPitchClass, root, BL(31), 50);
             const r = Math.random();
             const second = r < 0.35 ? tgt + (tgt > root ? -1 : 1) : (r < 0.6 ? (stepFrom(scaleNotes(seg.cell), root, tgt >= root ? 1 : -1, 2) || root + 7) : root + (root + 7 <= 52 ? 7 : -5));
             bass(b0 + 2, second, 1.9, 0.58);
@@ -3325,11 +3440,11 @@
         ]
       };
       function patternBass(pattern, segments, next) {
-        const firstRoot = nearestIn(segments[0].cell.rootPitchClass, 38, 31, 43);
+        const firstRoot = nearestIn(segments[0].cell.rootPitchClass, 38, BL(31), 43);
         pattern.forEach(([p, tone, len, vel]) => {
           const seg = segments.find(s => p >= s.from && p < s.to) || segments[0];
           const cell = seg.cell;
-          const root = seg === segments[0] ? firstRoot : nearestIn(cell.rootPitchClass, firstRoot, 31, 45);
+          const root = seg === segments[0] ? firstRoot : nearestIn(cell.rootPitchClass, firstRoot, BL(31), 45);
           const isLastSeg = seg === segments[segments.length - 1];
           let midi = root, v = vel * (0.92 + Math.random() * 0.08), dur = len;
           if (tone === "O") midi = root + 12;
@@ -3340,12 +3455,12 @@
           else if (tone === "X") { v = 0.3; dur = 0.4; }
           else if (tone === "N") {
             const nxt = isLastSeg ? next : segments[segments.indexOf(seg) + 1].cell;
-            midi = nearestIn(nxt.rootPitchClass, root, 31, 47);
+            midi = nearestIn(nxt.rootPitchClass, root, BL(31), 47);
           }
           else if (tone === "A") {
             const nxt = isLastSeg ? next : segments[segments.indexOf(seg) + 1].cell;
             if (nxt.rootPitchClass === cell.rootPitchClass) midi = root + 7;
-            else { const t = nearestIn(nxt.rootPitchClass, root, 31, 47); midi = t + (Math.random() < 0.6 ? -1 : 1); }
+            else { const t = nearestIn(nxt.rootPitchClass, root, BL(31), 47); midi = t + (Math.random() < 0.6 ? -1 : 1); }
           }
           addEvent(at(p / 4), t => emitBass(midi, t, v, Math.max(0.05, dur * secondsPer16th() * 0.9), false));
         });
@@ -3560,7 +3675,7 @@
         if (tone === "6") return root + 9;
         if (tone === "A" || tone === "N") {
           if (nextCell.rootPitchClass === cell.rootPitchClass) return root + 7;
-          const t = nearestIn(nextCell.rootPitchClass, root, 31, 47);
+          const t = nearestIn(nextCell.rootPitchClass, root, BL(31), 47);
           return tone === "N" ? t : t + (Math.random() < 0.6 ? -1 : 1);
         }
         return root;
@@ -3571,12 +3686,12 @@
           const step = pos * unit;
           const idx = segments.findIndex(sg => step >= sg.from && step < sg.to);
           const seg = segments[Math.max(0, idx)];
-          const root = nearestIn(seg.cell.rootPitchClass, band.bassPrev || 38, 31, 47);
+          const root = nearestIn(seg.cell.rootPitchClass, band.bassPrev || 38, BL(31), 47);
           const nxt = idx + 1 < segments.length ? segments[idx + 1].cell : next;
           const midi = toneMidi(tone, seg.cell, root, nxt);
           addEvent(step, t => emitBass(midi, t, vel * level * (0.92 + Math.random() * 0.08), Math.max(0.05, len * unit * secondsPer16th() * 0.92), false));
         });
-        band.bassPrev = nearestIn(segments[0].cell.rootPitchClass, band.bassPrev || 38, 31, 47);
+        band.bassPrev = nearestIn(segments[0].cell.rootPitchClass, band.bassPrev || 38, BL(31), 47);
       }
       function crashAfterFill(barNumber, level) {
         if (barNumber > 1 && (barNumber - 1) % 8 === 0) addEvent(0, t => emitDrum("crash", t, level, 1.5));
@@ -3600,10 +3715,10 @@
           const beats = (seg.to - seg.from) / 4, b0 = seg.from / 4;
           const target = si + 1 < segments.length ? segments[si + 1].cell : next;
           if (one) {
-            const root = nearestIn(seg.cell.rootPitchClass, prev, 31, 50);
+            const root = nearestIn(seg.cell.rootPitchClass, prev, BL(31), 50);
             if (beats === 3 && Math.random() < 0.35) {
               bass(b0, root, 1.9, 0.6);
-              const tgt = nearestIn(target.rootPitchClass, root, 31, 50);
+              const tgt = nearestIn(target.rootPitchClass, root, BL(31), 50);
               bass(b0 + 2, tgt + (tgt > root ? -1 : 1), 0.9, 0.5);
             } else bass(b0, root, beats * 0.95, 0.6);
             prev = root;
@@ -3643,7 +3758,7 @@
         // boogie bass: quarter notes R 3 5 6 (b7 6 5 3 on the way back), or shuffled eighths of them
         segments.forEach((seg, si) => {
           const beats = (seg.to - seg.from) / 4, b0 = seg.from / 4;
-          const root = nearestIn(seg.cell.rootPitchClass, 38, 33, 45);
+          const root = nearestIn(seg.cell.rootPitchClass, 38, BL(33), 45);
           const minor = third(seg.cell) === 3;
           const up = [0, minor ? 3 : 4, 7, 9], down = [10, 9, 7, minor ? 3 : 4];
           const line = ((barNumber + si) % 2 ? down : up).slice(0, beats);
@@ -3709,7 +3824,7 @@
         }
         // bass: the root of each chord, a passing note before the last one
         segments.forEach((sg, i) => {
-          const root = nearestIn(sg.cell.rootPitchClass, band.bassPrev || 40, 31, 47);
+          const root = nearestIn(sg.cell.rootPitchClass, band.bassPrev || 40, BL(31), 47);
           addEvent(sg.from, t => emitBass(root, t, 0.6, (sg.to - sg.from) * secondsPer16th() * 0.9, false));
           if (sg.to - sg.from >= 8 && Math.random() < 0.5) addEvent(sg.from + 4, t => emitBass(root + fifth(sg.cell), t, 0.45, 3 * secondsPer16th(), false));
           band.bassPrev = root;
@@ -3981,6 +4096,20 @@
       function renderMixer() {
         const box = document.querySelector("#mixer");
         box.innerHTML = "";
+        const oct = document.createElement("div");
+        oct.className = "mix-row mix-oct";
+        const on = document.createElement("span"); on.textContent = "Bass octave";
+        const btns = document.createElement("div"); btns.className = "mix-seg";
+        [["Normal", false], ["Low (8vb)", true]].forEach(([label, value]) => {
+          const b = document.createElement("button");
+          b.type = "button"; b.textContent = label;
+          b.className = bassLow === value ? "on" : "";
+          b.title = value ? "The bass an octave lower (down to B0, like a 5-string bass)" : "The bass in its usual register";
+          b.addEventListener("click", () => { setBassLow(value); renderMixer(); });
+          btns.appendChild(b);
+        });
+        oct.append(on, btns);
+        box.appendChild(oct);
         MIX_PARTS.forEach(([part, label]) => {
           const row = document.createElement("label");
           row.className = "mix-row";
@@ -4163,9 +4292,10 @@
         genre = key;
         store.set("genre", key);
         if (GENRES[key].family === "fusion") store.set("fusion", key);
-        selectedStyleIndex = -2;
+        if (selectedStyleIndex !== -3) selectedStyleIndex = -2;
         renderGenreRow();
         renderPatternList();
+        if (selectedStyleIndex === -3) [...patternListEl.querySelectorAll(".pattern-item")].forEach(b => b.classList.toggle("selected", b.dataset.index === "-3"));
         applyTempoRange();
         statusEl.textContent = idleText();
         document.querySelector("#subtitle").textContent = GENRES[genre].subtitle;
@@ -4194,6 +4324,13 @@
         dayButton.dataset.index = "-2";
         patternListEl.appendChild(dayButton);
 
+        const mineButton = document.createElement("button");
+        mineButton.type = "button";
+        mineButton.className = "pattern-item mine-item";
+        mineButton.innerHTML = "\u270e My chords\u2026 <span class=\"pattern-groove\">type a progression and play it in this style</span>";
+        mineButton.dataset.index = "-3";
+        patternListEl.appendChild(mineButton);
+
         const randomButton = document.createElement("button");
         randomButton.type = "button";
         randomButton.className = "pattern-item";
@@ -4211,11 +4348,47 @@
         });
       }
 
+      function showMyChords(on) {
+        const box = document.querySelector("#myChordsBox");
+        box.hidden = !on;
+        if (on) {
+          document.querySelector("#myChordsText").value = store.get("mychords", "");
+          document.querySelector("#myChordsFor").textContent = instruments[instrumentIndex].label === "C" ? "concert pitch (C)" : instruments[instrumentIndex].label + " instruments";
+          checkMyChords();
+        }
+      }
+      function checkMyChords() {
+        const text = document.querySelector("#myChordsText").value;
+        const { bars, bad } = parseMyChords(text);
+        const msg = document.querySelector("#myChordsMsg");
+        msg.classList.toggle("bad", bad.length > 0);
+        msg.textContent = bad.length ? `I don't understand: ${bad.join(", ")}` : (bars.length ? `${bars.length} bar${bars.length > 1 ? "s" : ""}` : "");
+        return { bars, bad };
+      }
+      function playMyChords() {
+        const text = document.querySelector("#myChordsText").value;
+        const { bars, bad } = checkMyChords();
+        if (bad.length || !bars.length) { if (!bars.length) document.querySelector("#myChordsMsg").textContent = "Type some chords first (for example: Dm7 G7 | Cmaj7 | A7b9)."; return; }
+        store.set("mychords", text);
+        selectedStyleIndex = -3;
+        [...patternListEl.querySelectorAll(".pattern-item")].forEach(b => b.classList.toggle("selected", b.dataset.index === "-3"));
+        if (running) stop();
+        start();
+      }
       function listenPatternList() {
+        document.querySelector("#myChordsPlay").addEventListener("click", playMyChords);
+        document.querySelector("#myChordsText").addEventListener("input", checkMyChords);
+        document.querySelector("#myChordsText").addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) playMyChords(); });
         patternListEl.addEventListener("click", event => {
           const button = event.target.closest(".pattern-item");
           if (!button) return;
           selectedStyleIndex = Number(button.dataset.index);
+          showMyChords(selectedStyleIndex === -3);
+          if (selectedStyleIndex === -3 && !parseMyChords(store.get("mychords", "")).bars.length) {
+            [...patternListEl.querySelectorAll(".pattern-item")].forEach(b => b.classList.toggle("selected", b === button));
+            document.querySelector("#myChordsText").focus();
+            return;
+          }
           [...patternListEl.querySelectorAll(".pattern-item")].forEach(b => {
             b.classList.toggle("selected", b === button);
           });
