@@ -4335,8 +4335,11 @@
       // at once, each at its own level (0 = off)
       const src = (() => {
         const saved = store.get("sources", null);
-        if (saved && typeof saved.synth === "number") return { synth: saved.synth, samples: saved.samples, midi: typeof saved.midi === "number" ? saved.midi : 1 };
-        return store.get("sound", "synth") === "samples" ? { synth: 0, samples: 1, midi: 1 } : { synth: 1, samples: 0, midi: 1 };
+        // from this version on the recorded instruments are the default (once: no synth layered on them)
+        if (saved && typeof saved.synth === "number" && store.get("srcv", 0) >= 2) return { synth: saved.synth, samples: saved.samples, midi: typeof saved.midi === "number" ? saved.midi : 1 };
+        store.set("srcv", 2);
+        if (saved && typeof saved.synth === "number") { const v = { synth: 0, samples: 1, midi: typeof saved.midi === "number" ? saved.midi : 1 }; store.set("sources", v); return v; }
+        return { synth: 0, samples: 1, midi: 1 };
       })();
       const audioOn = () => src.synth > 0 || src.samples > 0;
       function setSource(key, value) {
@@ -4411,6 +4414,14 @@
         conga: { kind: "vcsl", path: VCSLM + "Conga", notes: [60, 61, 65], volume: 96 },
         bongos: { kind: "vcsl", path: VCSLM + "Bongos", notes: [60, 63], volume: 88 }
       };
+      // keys sound (mixer): the recorded grand piano in every style, or each style's electric keys
+      let keysChoice = store.get("keys", "piano") === "electric" ? "electric" : "piano";
+      function setKeys(choice) {
+        keysChoice = choice;
+        store.set("keys", choice);
+        samplesReadyFor = null;
+        if (running && src.samples > 0) ensureSamples(genre).catch(() => {});
+      }
       const specKey = s => JSON.stringify(s);
       async function loadSmplr() {
         if (smplrLib) return smplrLib;
@@ -4425,7 +4436,7 @@
         const opts = { destination: busFor(channel), volume: spec.volume || 100 };
         let inst;
         if (spec.kind === "sf") inst = lib.Soundfont(audioContext, { ...opts, instrument: spec.name });
-        else if (spec.kind === "grand") inst = lib.SplendidGrandPiano(audioContext, { ...opts, notesToLoad: { notes: Array.from({ length: 20 }, (_, i) => 31 + i * 3), velocityRange: [20, 110] } });
+        else if (spec.kind === "grand") inst = lib.SplendidGrandPiano(audioContext, { ...opts, notesToLoad: { notes: Array.from({ length: 35 }, (_, i) => 29 + i * 2) } });
         else if (spec.kind === "ep") inst = lib.ElectricPiano(audioContext, { ...opts, instrument: spec.name });
         else if (spec.kind === "smolken") inst = lib.Smolken(audioContext, { ...opts, instrument: spec.name });
         else if (spec.kind === "tj") {
@@ -4442,7 +4453,8 @@
         if (samplesReadyFor === forGenre) return true;
         const lib = await loadSmplr();
         if (!sampleBus) { sampleBus = audioContext.createGain(); sampleBus.gain.value = 0.8 * src.samples; sampleBus.connect(masterComp); }
-        const set = SOUND_SETS[forGenre];
+        const set = Object.assign({}, SOUND_SETS[forGenre]);
+        if (keysChoice === "piano" && set.piano) set.piano = { kind: "grand", volume: 100 };
         const parts = {};
         const waits = [];
         for (const [part, spec] of Object.entries(set)) {
@@ -4530,6 +4542,19 @@
         });
         const head2 = document.createElement("div"); head2.className = "mix-head"; head2.textContent = "Instruments";
         box.appendChild(head2);
+        const keysRow = document.createElement("div");
+        keysRow.className = "mix-row mix-oct";
+        const kl = document.createElement("span"); kl.textContent = "Keys sound";
+        const kb = document.createElement("div"); kb.className = "mix-seg";
+        [["Piano", "piano", "Recorded Steinway grand piano in every style"], ["Electric", "electric", "Each style's own keys: Rhodes, Wurlitzer, clavinet…"]].forEach(([label, key, tip]) => {
+          const b = document.createElement("button");
+          b.type = "button"; b.textContent = label; b.title = tip;
+          b.className = keysChoice === key ? "on" : "";
+          b.addEventListener("click", () => { setKeys(key); renderMixer(); });
+          kb.appendChild(b);
+        });
+        keysRow.append(kl, kb);
+        box.appendChild(keysRow);
         const oct = document.createElement("div");
         oct.className = "mix-row mix-oct";
         const on = document.createElement("span"); on.textContent = "Bass octave";
@@ -4792,7 +4817,7 @@
       }
       // the button cycles three quick settings; the Mixer sets any blend
       function toggleSound() {
-        const presets = [{ synth: 1, samples: 0 }, { synth: 0, samples: 1 }, { synth: 0.7, samples: 0.8 }];
+        const presets = [{ synth: 0, samples: 1 }, { synth: 1, samples: 0 }, { synth: 0.7, samples: 0.8 }];
         const cur = presets.findIndex(p => p.synth === src.synth && p.samples === src.samples);
         const next = presets[(cur + 1) % presets.length];
         setSource("synth", next.synth);
