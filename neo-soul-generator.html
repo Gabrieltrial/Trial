@@ -758,7 +758,8 @@
       let audioToPerfOffsetMs = 0;
 
       // GM percussion map for the drum channel.
-      const MIDI_DRUM_NOTES = { kick: 36, snare: 38, hihatClosed: 42, hihatOpen: 46, crash: 49, clap: 39, shaker: 70, ride: 51, rideBell: 53, rim: 37, hihatPedal: 44, tomHi: 48, tomMid: 45, tomLow: 43, cajonBass: 36, cajonSlap: 37, palmas: 39 };
+      const MIDI_DRUM_NOTES = { kick: 36, snare: 38, hihatClosed: 42, hihatOpen: 46, crash: 49, clap: 39, shaker: 70, ride: 51, rideBell: 53, rim: 37, hihatPedal: 44, tomHi: 48, tomMid: 45, tomLow: 43, cajonBass: 36, cajonSlap: 37, palmas: 39,
+        clave: 75, cowbell: 56, cowbellMute: 56, guiroLong: 74, guiroShort: 73, congaOpen: 63, congaMute: 62, tumba: 64, bongoHi: 60, bongoLo: 61 };
 
       // The instruments this page plays. Each one has its own MIDI channel,
       // sound (a Program Change from the standard Roland GM/GS list), volume
@@ -1350,6 +1351,21 @@
 
       // Vibraphone-like voice for the lead: a bell partial series (1 : 4 : 10)
       // with fast-decaying upper partials and a slow motor tremolo.
+      // a small brass section: two detuned saws, the filter opening on the attack
+      function playBrassNote(context, midi, time, velocity, duration) {
+        const f = midiToFreq(midi), end = time + duration;
+        const g = context.createGain();
+        g.gain.setValueAtTime(0.0001, time);
+        g.gain.exponentialRampToValueAtTime(0.09 * velocity, time + 0.03);
+        g.gain.setValueAtTime(0.08 * velocity, Math.max(time + 0.04, end - 0.05));
+        g.gain.exponentialRampToValueAtTime(0.0001, end + 0.08);
+        const lp = context.createBiquadFilter(); lp.type = "lowpass"; lp.Q.value = 0.8;
+        lp.frequency.setValueAtTime(700, time);
+        lp.frequency.exponentialRampToValueAtTime(Math.min(6000, f * 7), time + 0.05);
+        lp.frequency.exponentialRampToValueAtTime(Math.min(4000, f * 4), end);
+        [-6, 6].forEach(cents => { const o = context.createOscillator(); o.type = "sawtooth"; o.frequency.value = f; o.detune.value = cents; o.connect(lp); o.start(time); o.stop(end + 0.1); });
+        lp.connect(g).connect(masterOutput);
+      }
       function playLeadNote(context, midi, time, velocity, duration) {
         const frequency = midiToFreq(midi);
         const out = context.createGain();
@@ -1423,6 +1439,11 @@
           v => playGuitarNote(audioContext, midi, time, v, duration, muted), velocity);
       }
 
+      function emitHorn(midi, time, velocity, duration) {
+        velocity = mixVel("lead", velocity);
+        if (velocity <= 0.001) return;
+        route(v => sendMidiNote(midiChannels.lead, Math.round(midi), v, time, duration), () => playSampled("horns", midi, time, velocity, duration), v => playBrassNote(audioContext, midi, time, v, duration), velocity);
+      }
       function emitLead(midi, time, velocity, duration) {
         velocity = mixVel("lead", velocity);
         if (velocity <= 0.001) return;
@@ -1462,6 +1483,14 @@
         else if (name === "cajonBass") playTom(audioContext, time, 0.9 * velocity, 72);
         else if (name === "cajonSlap") playSampleHit(audioContext, "snare", time, 0.55 * velocity, 0.08);
         else if (name === "palmas") playSampleHit(audioContext, "clap", time, 0.6 * velocity, 0.12);
+        else if (name === "clave") playClick(audioContext, time, velocity * 0.5, 2500, 0.05);
+        else if (name === "cowbell" || name === "cowbellMute") playCowbell(audioContext, time, velocity, name === "cowbellMute");
+        else if (name === "guiroLong" || name === "guiroShort") playGuiro(audioContext, time, velocity, name === "guiroLong" ? 0.28 : 0.08);
+        else if (name === "congaOpen") playTom(audioContext, time, 0.8 * velocity, 220);
+        else if (name === "congaMute") playClick(audioContext, time, velocity * 0.35, 900, 0.04);
+        else if (name === "tumba") playTom(audioContext, time, 0.8 * velocity, 165);
+        else if (name === "bongoHi") playTom(audioContext, time, 0.5 * velocity, 440);
+        else if (name === "bongoLo") playTom(audioContext, time, 0.5 * velocity, 330);
       }
 
       // --- Harmony ---------------------------------------------------------
@@ -2986,7 +3015,13 @@
           { name: "Mambo I - IV - V - IV", cells: [C(0, "maj", 1), C(5, "maj", 1), C(7, "dom7", 1), C(5, "maj", 1)] },
           { name: "Minor i - \u266dVII - \u266dVI - V", cells: [C(0, "m7", 1), C(10, "maj", 1), C(8, "maj7", 1), C(7, "dom7b9", 1)] },
           { name: "Latin-jazz ii-V-I", cells: [C(2, "m7", 1), C(7, "dom7", 1), C(0, "maj7", 2)] },
-          { name: "Tumbao ii-V vamp", cells: [C(2, "m7", 1), C(7, "dom7", 1)] }
+          { name: "Tumbao ii-V vamp", cells: [C(2, "m7", 1), C(7, "dom7", 1)] },
+          { name: "Son montuno I - IV - V7 - IV", cells: [C(0, "six", 1), C(5, "maj", 1), C(7, "dom7", 1), C(5, "six", 1)] },
+          { name: "Cha-cha-chá i - iv - V7", cells: [C(0, "m7", 2), C(5, "m7", 1), C(7, "dom7b9", 1)] },
+          { name: "Guajira I - IV - V7", cells: [C(0, "maj", 1), C(5, "maj", 1, [7, "dom7"]), C(0, "maj", 1), C(7, "dom7", 1)] },
+          { name: "Descarga (minor ii-V vamp)", cells: [C(2, "m7b5", 1), C(7, "dom7b9", 1)] },
+          { name: "Minor timba i - \u266dVII - \u266dVI - \u266dVII", cells: [C(0, "m9", 1), C(10, "dom9sus", 1), C(8, "maj7", 1), C(10, "dom9sus", 1)] },
+          { name: "Latin minor blues", cells: [C(0, "m7", 4), C(5, "m7", 2), C(0, "m7", 2), C(8, "dom7", 1), C(7, "dom7b9", 1), C(0, "m7", 2)] }
         ],
         flamenco: [
           { name: "Andalusian cadence", cells: [C(0, "m9", 1), C(10, "six", 1), C(8, "maj7", 1), C(7, "dom7b9", 1)] },
@@ -3207,6 +3242,17 @@
         } else if (genre === "latin") {
           L.keys = true; L.guitar = false; L.strings = false;
           if (cyclePos === 0 || Math.random() < 0.3) band.keysPattern = rand(MONTUNOS.length);
+          // the sections of a salsa / son arrangement, following the energy of the tune
+          if (band.cycle === 0 && cyclePos === 0) band.clave32 = Math.random() < 0.5;          // 3-2 or 2-3, for the whole tune
+          // the mambo comes at the peak of every 16 bars once the tune has grown
+          const peak = cyclePos === 2 && band.cycle >= 1;
+          const sec = band.intensity < 0.42 && !peak ? "son" : (band.intensity < 0.62 && !peak ? "montuno" : "mambo");
+          band.latinSection = sec;
+          band.pianoStyle = sec === "mambo" ? pick(["montuno", "blocks"]) : pick(["montuno", "montuno", "guajeo"]);
+          L.perc = { clave: true, conga: true, bongo: sec === "son", guiro: sec !== "son" && Math.random() < 0.7, cowbell: sec === "mambo" };
+          L.horns = sec === "mambo";
+          if (L.horns) band.hornRiff = rand(HORN_RIFFS.length);
+          band.tumbaoBase = rand(TUMBAO.length);
         } else if (genre === "ballad") {
           L.keys = true; L.strings = Math.random() < 0.5;
           band.feel = cyclePos === 2 && Math.random() < 0.5 ? "walk" : "two";
@@ -3255,7 +3301,12 @@
         if (band.layers.guitar) tags.push(genre === "swing" ? "rhythm guitar" : "guitar");
         if (genre === "funk" && band.layers.keys) tags.push("clav");
         if (genre === "gospel" && band.layers.strings) tags.push("organ");
-        if (genre === "latin" || (genre === "latinfusion")) tags.push("montuno");
+        if (genre === "latin") {
+          tags.push(band.latinSection || "montuno");
+          if (band.layers.perc) tags.push(["clave " + (band.clave32 ? "3-2" : "2-3"), band.layers.perc.conga && "congas", band.layers.perc.bongo && "bongó", band.layers.perc.guiro && "güiro", band.layers.perc.cowbell && "cowbell"].filter(Boolean).join(", "));
+          if (band.layers.horns) tags.push("horns");
+          if (band.pianoStyle && band.pianoStyle !== "montuno") tags.push(band.pianoStyle === "guajeo" ? "piano in octaves" : "piano blocks");
+        } else if (genre === "latinfusion") tags.push("montuno");
         if (genre === "flamenco") tags.push("cajón and palmas");
         if (genre === "afrobeat" && band.layers.strings) tags.push("organ");
         if (band.layers.strings && !["gospel", "afrobeat"].includes(genre)) tags.push(genre === "nola" ? "organ" : (["latinfusion", "jazzfunk"].includes(genre) ? "pad" : "strings"));
@@ -3788,9 +3839,77 @@
         if (band.layers.keys) segments.forEach(seg => { if (Math.random() < 0.6) pianoHit(seg.cell, seg.from / 4 + (Math.random() < 0.5 ? 0 : 1.5), 1.5, 0.36); });
       }
       // piano montuno: a syncopated pattern of 8ths, the top note doubled an octave lower
-      const MONTUNOS = ["X-X-XX-X-XX-X-X-", "X-XX-X-XX-X-X-X-", "-X-X-XX-X-XX-X-X"];
+      const MONTUNOS = ["X-X-XX-X-XX-X-X-", "X-XX-X-XX-X-X-X-", "-X-X-XX-X-XX-X-X", "X--X-X-X-XX--X-X", "-X-XX-X--X-X-XX-", "X-X-X--X-X-X--X-", "-XX-X-X-X--X-X-X"];
+      // the 2-bar son clave (16ths): the 3 side and the 2 side
+      const CLAVE_3 = [0, 6, 12], CLAVE_2 = [4, 8];
+      // horn riffs of a mambo section, two bars: [16th, chord tone (0 root, 1 3rd, 2 5th, 3 7th, +12 up), length]
+      const HORN_RIFFS = [
+        [[[2, 14, 2], [6, 13, 2], [10, 12, 3], [14, 13, 2]], [[0, 12, 2], [3, 3, 1], [6, 2, 2], [10, 1, 4]]],
+        [[[0, 13, 2], [3, 13, 1], [6, 14, 2], [12, 15, 4]], [[2, 14, 2], [6, 13, 2], [8, 12, 2], [11, 3, 3]]],
+        [[[4, 12, 1], [6, 13, 1], [8, 14, 3], [14, 12, 2]], [[0, 3, 2], [4, 2, 2], [6, 1, 1], [7, 0, 5]]]
+      ];
+      function chordTone(cell, i) {
+        const t = [0, third(cell), fifth(cell), seventh(cell) % 12][i % 12];
+        return pcOf(cell.rootPitchClass + t) + (i >= 12 ? 12 : 0);
+      }
+      function latinExtras(segments, next, barNumber, barInPhrase) {
+        const I = band.intensity, L = band.layers, P = L.perc || {};
+        const threeSide = ((barNumber - 1) % 2 === 0) === !!band.clave32;
+        if (P.clave) (threeSide ? CLAVE_3 : CLAVE_2).forEach(p => addEvent(p, t => emitDrum("clave", t, 0.5 + 0.15 * I, 0.05)));
+        if (P.conga) {
+          // tumbao: heel / tip soft, slap on 2, open tones on 4 and the "and" of 4, with small changes
+          const hits = [[0, "congaMute", 0.28], [2, "congaMute", 0.18], [4, "congaMute", 0.62], [8, "congaMute", 0.28], [12, "congaOpen", 0.6], [14, "tumba", 0.62]];
+          if (Math.random() < 0.3 + 0.4 * I) hits.push([10, "congaMute", 0.2]);
+          if (Math.random() < 0.25 * I) hits.push([15, "tumba", 0.45]);
+          if (barInPhrase === 3 && I > 0.5) hits.push([13, "congaOpen", 0.5]);
+          hits.forEach(([p, n, v]) => addEvent(p, t => emitDrum(n, t, v * (0.85 + 0.3 * I), 0.1)));
+        }
+        if (P.bongo) [0, 2, 4, 6, 8, 10, 12, 14].forEach((p, i) => addEvent(p, t => emitDrum(i === 6 ? "bongoLo" : "bongoHi", t, (p % 8 === 0 ? 0.5 : (p % 4 === 0 ? 0.38 : 0.26)) + 0.1 * I, 0.08)));
+        if (P.guiro) [[0, "guiroLong", 0.45], [6, "guiroShort", 0.3], [8, "guiroLong", 0.4], [14, "guiroShort", 0.3]].forEach(([p, n, v]) => addEvent(p, t => emitDrum(n, t, v, 0.2)));
+        if (P.cowbell) [0, 2, 4, 6, 8, 10, 12, 14].forEach(p => addEvent(p, t => emitDrum(p % 4 === 0 ? "cowbell" : "cowbellMute", t, p % 4 === 0 ? 0.55 : 0.36, 0.1)));
+        // horns in the mambo: a two-bar riff on the chord tones, in octaves
+        if (L.horns) HORN_RIFFS[band.hornRiff || 0][(barNumber - 1) % 2].forEach(([p, tone, len]) => {
+          const cell = chordAt(segments, p / 4);
+          const pc = chordTone(cell, tone % 12), up = tone >= 12;
+          const m = nearestIn(pc, up ? 72 : 67, 62, 79);
+          addEvent(at(p / 4), t => { emitHorn(m, t, 0.62, len * secondsPer16th() * 0.9); emitHorn(m - 12, t, 0.5, len * secondsPer16th() * 0.9); });
+        });
+        // cierre: at the end of a grown 16-bar cycle the band plays a break figure together
+        const cycleEnd = barInPhrase === 3 && Math.floor((barNumber - 1) / 4) % 4 === 3;
+        if (cycleEnd && band.cycle >= 1 && Math.random() < 0.75) {
+          band.events = band.events.filter(ev => ev.pos < 6);
+          const cell = segments[segments.length - 1].cell;
+          [[6, 0.7], [10, 0.75], [12, 0.85]].forEach(([p, v]) => {
+            addEvent(p, t => emitDrum("crash", t, v * 0.8, 1));
+            addEvent(p, t => emitDrum("kick", t, v, 0.1));
+            addEvent(p, t => emitDrum("snare", t, v * 0.9, 0.1));
+            addEvent(p, t => emitDrum("cowbell", t, v * 0.7, 0.1));
+            addEvent(p, t => emitBass(nearestIn(cell.rootPitchClass, 40, 31, 45), t, v, secondsPer16th() * 1.5, false));
+            const v2 = voicingFor(cell, "compAnchor");
+            addEvent(p, t => v2.concat(v2[v2.length - 1] + 12).forEach(m => emitPiano(m, t, v, secondsPer16th() * 1.5)));
+            if (L.horns) addEvent(p, t => { const top = nearestIn(chordTone(cell, 1), 72, 64, 79); emitHorn(top, t, v, secondsPer16th() * 1.5); emitHorn(top - 12, t, v * 0.8, secondsPer16th() * 1.5); });
+          });
+        }
+      }
+      // piano for the latin style: montuno, guajeo in octaves, or blocks with the horns
+      function latinPiano(segments) {
+        if (band.pianoStyle === "guajeo") {
+          // single notes in octaves walking the chord tones, two hands an octave apart
+          const pat = MONTUNOS[band.keysPattern];
+          let k = 0;
+          for (let s16 = 0; s16 < 16; s16++) {
+            if (pat[s16] !== "X") continue;
+            const cell = chordAt(segments, s16 / 4);
+            const order = [0, 1, 2, 1, 3, 2, 1, 0];
+            const m = nearestIn(chordTone(cell, order[k++ % order.length]), 72, 66, 78);
+            addEvent(at(s16 / 4), t => [m, m - 12].forEach(n => emitPiano(n, t, 0.48, secondsPer16th() * 1.4)));
+          }
+        } else if (band.pianoStyle === "blocks") {
+          [0, 3, 6, 10, 12].forEach(s16 => pianoHit(chordAt(segments, s16 / 4), s16 / 4, 0.4, s16 % 4 === 0 ? 0.55 : 0.48));
+        } else montuno(segments);
+      }
       function montuno(segments) {
-        const pat = MONTUNOS[band.keysPattern];
+        const pat = MONTUNOS[band.keysPattern % MONTUNOS.length];
         let k = 0;
         for (let s = 0; s < 16; s++) {
           if (pat[s] !== "X") continue;
@@ -4134,7 +4253,17 @@
         else if (g.bass === "funk") patternBass(FUNK_BASS[band.funkBass], segments, nextCell);
         else if (g.bass === "gospel") patternBass(GOSPEL_BASS[band.soulBass % GOSPEL_BASS.length], segments, nextCell);
         else if (g.bass === "bossa") patternBass(BOSSA_BASS[(totalBars - 1) % 4 === 3 ? 1 : 0], segments, nextCell);
-        else if (g.bass === "tumbao") patternBass(TUMBAO[Math.floor((totalBars - 1) / 4) % TUMBAO.length], segments, nextCell);
+        else if (g.bass === "tumbao") {
+          // the tumbao of the phrase, a little different in most bars
+          const base = TUMBAO[(band.tumbaoBase != null ? band.tumbaoBase : Math.floor((totalBars - 1) / 4)) % TUMBAO.length].map(n => n.slice());
+          const I = band.intensity, bar = (totalBars - 1) % 4;
+          if (bar !== 0 && Math.random() < 0.3 + 0.4 * I) base.push([10, pick(["5", "3", "7"]), 2, 0.62]);
+          if (Math.random() < 0.25 + 0.3 * I) base.push([15, "A", 1, 0.6]);
+          if (band.latinSection === "son" && bar === 0) base.push([0, "R", 2, 0.7]);
+          if (Math.random() < 0.2 * I) base.forEach(n => { if (n[1] === "R" && n[0] === 6) n[1] = "O"; });
+          base.sort((a, b) => a[0] - b[0]);
+          patternBass(base.filter((n, i, a) => !i || n[0] !== a[i - 1][0]), segments, nextCell);
+        }
         else if (FUSION_BASS[g.bass]) { const set = FUSION_BASS[g.bass]; patternBass(set[(band.bassIdx || 0) % set.length], segments, nextCell); }
         else patternBass(SOUL_BASS[band.soulBass], segments, nextCell);
         if (g.comp === "swing") { swingComp(segments, nextCell); if (band.layers.guitar) freddieGreen(segments); }
@@ -4142,7 +4271,7 @@
         else if (g.comp === "ballad") balladComp(segments, nextCell);
         else if (g.comp === "funk") funkComp(segments);
         else if (g.comp === "bossa") bossaComp(segments, totalBars);
-        else if (g.comp === "latin") montuno(segments);
+        else if (g.comp === "latin") { latinPiano(segments); latinExtras(segments, nextCell, totalBars, barInPhrase); }
         else if (g.comp === "gospel") gospelComp(segments, barInPhrase);
         else if (g.comp === "flamenco") flamencoComp(segments);
         else if (g.comp === "songo") montuno(segments);
@@ -4253,7 +4382,7 @@
         bebop: { piano: { kind: "grand", volume: 100 }, bass: { kind: "smolken", name: "Pizzicato", volume: 104 }, guitar: TJ("guitar-acoustic", 84), kit: "jazz" },
         gospel: { piano: { kind: "grand", volume: 100 }, bass: TJ("bass-electric", 112), strings: SF("drawbar_organ", 70), kit: "acoustic" },
         bossa: { piano: { kind: "grand", volume: 92 }, bass: SF("acoustic_bass", 112), guitar: TJ("guitar-nylon", 100), strings: SF("string_ensemble_1", 60), kit: "jazz" },
-        latin: { piano: { kind: "grand", volume: 100 }, bass: SF("acoustic_bass", 115), kit: "acoustic" },
+        latin: { piano: { kind: "grand", volume: 100 }, bass: SF("acoustic_bass", 115), horns: SF("brass_section", 84), kit: "acoustic", perc: true },
         flamenco: { piano: { kind: "grand", volume: 92 }, bass: SF("fretless_bass", 112), guitar: TJ("guitar-nylon", 106), kit: "acoustic" },
         latinfusion: { piano: SF("electric_piano_1", 98), bass: SF("fretless_bass", 115), strings: SF("pad_2_warm", 58), kit: "acoustic" },
         sambajazz: { piano: { kind: "grand", volume: 94 }, bass: SF("acoustic_bass", 112), guitar: TJ("guitar-nylon", 100), strings: SF("string_ensemble_1", 58), kit: "jazz" },
@@ -4274,6 +4403,13 @@
         cymbal: { kind: "vcsl", path: VCSL + "Suspended Cymbal 1", notes: [68, 69, 70], volume: 84 },
         snare: { kind: "vcsl", path: VCSLM + "Snare Drum, Modern 1", notes: [60, 61, 64], volume: 96 },
         bassdrum: { kind: "vcsl", path: VCSLM + "Bass Drum 1", notes: [60], volume: 100 }
+      };
+      const PERC_PIECES = {
+        claves: { kind: "vcsl", path: VCSL + "Claves", notes: [60], volume: 80 },
+        cowbells: { kind: "vcsl", path: VCSL + "Cowbells", notes: [61, 62], volume: 78 },
+        guiro: { kind: "vcsl", path: VCSL + "Guiro", notes: [61, 62], volume: 84 },
+        conga: { kind: "vcsl", path: VCSLM + "Conga", notes: [60, 61, 65], volume: 96 },
+        bongos: { kind: "vcsl", path: VCSLM + "Bongos", notes: [60, 63], volume: 88 }
       };
       const specKey = s => JSON.stringify(s);
       async function loadSmplr() {
@@ -4326,6 +4462,15 @@
           // the orchestral bass drum suits the light jazz kick; funk and soul keep the punchy one-shot
           if (set.kit === "jazz") kit.kick = [p.bassdrum, 60];
           if (set.kit === "afro") { delete kit.tomHi; delete kit.tomMid; delete kit.tomLow; }     // the congas stay synthesized
+          if (set.perc) {
+            // latin percussion section, recorded (VCSL, CC0)
+            const q = {};
+            for (const [name, spec] of Object.entries(PERC_PIECES)) { q[name] = makeInstrument(lib, spec, "drums"); waits.push(q[name].ready); }
+            Object.assign(kit, {
+              clave: [q.claves, 60], cowbell: [q.cowbells, 62], cowbellMute: [q.cowbells, 61], guiroLong: [q.guiro, 62], guiroShort: [q.guiro, 61],
+              congaOpen: [q.conga, 61], congaMute: [q.conga, 60], tumba: [q.conga, 65], bongoHi: [q.bongos, 60], bongoLo: [q.bongos, 63]
+            });
+          }
         }
         // if the download is slow the band starts with the synthesized sounds and
         // switches to the samples by itself as soon as they have arrived
@@ -4350,7 +4495,7 @@
         return true;
       }
       // ---- mixer: one level per instrument (0-150 %), remembered ----
-      const MIX_PARTS = [["drums", "Drums"], ["bass", "Bass"], ["piano", "Keys"], ["guitar", "Guitar"], ["strings", "Pad / organ"], ["lead", "Lead"]];
+      const MIX_PARTS = [["drums", "Drums"], ["bass", "Bass"], ["piano", "Keys"], ["guitar", "Guitar"], ["strings", "Pad / organ"], ["lead", "Lead / horns"]];
       const mix = Object.assign({}, store.get("mix", {}));
       const mixLevel = part => (typeof mix[part] === "number" ? mix[part] : 1);
       // some styles are sparse (a guitar and a cajón): their level is raised to match the others
@@ -4460,6 +4605,32 @@
           o.start(time); o.stop(time + len);
         });
         noise.start(time); noise.stop(time + len);
+      }
+      function playClick(context, time, velocity, freq, len) {
+        const o = context.createOscillator(); o.type = "sine"; o.frequency.value = freq;
+        const g = context.createGain();
+        g.gain.setValueAtTime(0.0001, time);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.001, velocity), time + 0.002);
+        g.gain.exponentialRampToValueAtTime(0.0001, time + len);
+        o.connect(g).connect(masterOutput); o.start(time); o.stop(time + len + 0.02);
+      }
+      function playCowbell(context, time, velocity, muted) {
+        const len = muted ? 0.08 : 0.3;
+        const g = context.createGain();
+        g.gain.setValueAtTime(0.0001, time);
+        g.gain.exponentialRampToValueAtTime(0.16 * velocity, time + 0.002);
+        g.gain.exponentialRampToValueAtTime(0.0001, time + len);
+        const bp = context.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 2600; bp.Q.value = 1.2;
+        [587, 845].forEach(f => { const o = context.createOscillator(); o.type = "square"; o.frequency.value = f; o.connect(bp); o.start(time); o.stop(time + len + 0.02); });
+        bp.connect(g).connect(masterOutput);
+      }
+      function playGuiro(context, time, velocity, len) {
+        const n = Math.floor(context.sampleRate * len), buf = context.createBuffer(1, n, context.sampleRate), d = buf.getChannelData(0);
+        for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (0.5 + 0.5 * Math.sign(Math.sin(2 * Math.PI * 38 * i / context.sampleRate)));
+        const srcN = context.createBufferSource(); srcN.buffer = buf;
+        const bp = context.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 3800; bp.Q.value = 2;
+        const g = context.createGain(); g.gain.value = 0.18 * velocity;
+        srcN.connect(bp).connect(g).connect(masterOutput); srcN.start(time);
       }
       function playTom(context, time, velocity, freq) {
         const o = context.createOscillator(); o.type = "sine";
