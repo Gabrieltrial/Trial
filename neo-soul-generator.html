@@ -387,7 +387,7 @@
       <details class="mixer-box"><summary>Mixer</summary><div id="mixer"></div><div class="mix-hint">Double-click a slider for 100 %.</div></details>
       <div class="status" id="status">Tap Generate for a new neo-soul progression</div>
     </div>
-    <p class="hint">Chord names are shown transposed for the selected instrument (tap "Instrument" to switch between C, B&#9837; and E&#9837;), while the piano always plays at concert pitch. Drums use real sampled one-shots (CC0-licensed). In soul, gospel, funk, swing, bebop, jazz ballad, bossa nova, latin and the fusions (except flamenco, which has cajón and palmas) the drums are real performances by professional drummers from the <a href="https://magenta.tensorflow.org/datasets/groove" target="_blank" rel="noopener">Groove MIDI Dataset</a> (Google Magenta, CC BY 4.0), played back at your tempo with each drummer's timing and dynamics. "Sound: Samples" plays recorded instruments with <a href="https://github.com/danigb/smplr" target="_blank" rel="noopener">smplr</a> (downloaded the first time): Splendid Grand Piano, Smolken double bass, Versilian Community Sample Library drums (CC0), Greg Sullivan's electric pianos and the MusyngKite General MIDI soundfont. With MIDI turned on, this page stops making any sound and only sends MIDI to the first MIDI device connected to this computer — by default piano on channel 1, bass on 2, strings on 3, guitar on 4, lead on 5 and drums (with the shaker and claps) on 10; change them under "MIDI CONF.", where each instrument also gets its own sound, volume and pan (sent as MIDI messages).</p>
+    <p class="hint">Chord names are shown transposed for the selected instrument (tap "Instrument" to switch between C, B&#9837; and E&#9837;), while the piano always plays at concert pitch. Drums use real sampled one-shots (CC0-licensed). In soul, gospel, funk, swing, bebop, jazz ballad, bossa nova, latin and the fusions (except flamenco, which has cajón and palmas) the drums are real performances by professional drummers from the <a href="https://magenta.tensorflow.org/datasets/groove" target="_blank" rel="noopener">Groove MIDI Dataset</a> (Google Magenta, CC BY 4.0), played back at your tempo with each drummer's timing and dynamics. "Sound: Samples" plays recorded instruments with <a href="https://github.com/danigb/smplr" target="_blank" rel="noopener">smplr</a> (downloaded the first time): Splendid Grand Piano, Smolken double bass, Versilian Community Sample Library drums (CC0), Greg Sullivan's electric pianos, guitars and electric bass recorded note by note (<a href="https://github.com/nbrosowsky/tonejs-instruments" target="_blank" rel="noopener">tonejs-instruments</a>, CC BY 3.0) and the MusyngKite General MIDI soundfont. With MIDI turned on, this page stops making any sound and only sends MIDI to the first MIDI device connected to this computer — by default piano on channel 1, bass on 2, strings on 3, guitar on 4, lead on 5 and drums (with the shaker and claps) on 10; change them under "MIDI CONF.", where each instrument also gets its own sound, volume and pan (sent as MIDI messages).</p>
   </main>
 
     <aside class="panel patterns-panel">
@@ -1383,7 +1383,7 @@
         velocity = mixVel("guitar", velocity);
         if (velocity <= 0.001) return;
         if (midiEnabled) sendMidiNote(midiChannels.guitar, Math.round(midi), velocity, time, duration);
-        else if (!(muted && playSampled("guitarMuted", midi, time, velocity * 1.2, Math.max(duration, 0.09))) && !playSampled("guitar", midi, time, velocity, muted ? 0.06 : duration)) playGuitarNote(audioContext, midi, time, velocity, duration, muted);
+        else if (!(muted && playSampled("guitarMuted", midi, time, velocity * 1.2, Math.max(duration, 0.09))) && !playSampled("guitar", midi, time, muted ? velocity * 1.15 : velocity, muted ? 0.07 : duration, muted ? { lpfCutoffHz: 1400, ampRelease: 0.03 } : null)) playGuitarNote(audioContext, midi, time, velocity, duration, muted);
       }
 
       function emitLead(midi, time, velocity, duration) {
@@ -3016,9 +3016,9 @@
       }
       // a groove recorded near the tempo; the quieter ones while the song is still low,
       // the busy ones only once it has grown
-      function calmFirst(list) {
+      function calmFirst(list, tempo = bpm) {
         if (!list || !list.length) return null;
-        const dist = g => Math.abs(Math.log(g.bpm / bpm));
+        const dist = g => Math.abs(Math.log(g.bpm / tempo));
         let near = list.slice().sort((a, b) => dist(a) - dist(b)).slice(0, Math.min(6, list.length));
         const level = clamp((band.intensity - 0.3) / 0.5, 0, 1);
         if (level < 0.5) {
@@ -3086,8 +3086,11 @@
         } else if (genre === "swing") {
           L.guitar = bpm <= 200 && Math.random() < 0.45; L.keys = true;
           band.feel = (cyclePos === 0 && (band.cycle === 0 || Math.random() < 0.4)) ? "two" : "walk";
+          // at the peak of a grown song, now and then a phrase in double time (drums and bass together)
+          if (cyclePos === 2 && band.cycle >= 2 && bpm <= 190 && Math.random() < 0.5) band.feel = "double";
         } else if (genre === "bebop") {
           L.keys = true; band.feel = "walk";
+          if (cyclePos === 2 && band.cycle >= 2 && bpm <= 180 && Math.random() < 0.35) band.feel = "double";
         } else if (genre === "gospel") {
           L.keys = true; L.strings = Math.random() < 0.85; L.guitar = false;
           if (cyclePos === 0 || Math.random() < 0.3) band.soulBass = rand(GOSPEL_BASS.length);
@@ -3123,7 +3126,7 @@
         band.layers = L;
         if (GROOVE_DATA[g.drums] && (cyclePos % 2 === 0 || !band.groove)) {
           const data = GROOVE_DATA[g.drums];
-          band.groove = calmFirst(data.grooves);
+          band.groove = calmFirst(data.grooves, band.feel === "double" ? bpm * 2 : bpm);
           band.fill = calmFirst(data.fills);
         }
         band.swing = g.jazz ? swingFor(band.groove) : clamp(band.groove && band.groove.sw > 0.55 ? 0.55 : 0.52, 0.5, 0.56);
@@ -3139,7 +3142,7 @@
         const g = GENRES[genre];
         if (genre === "waltz") tags.push(band.feel === "one" ? "bass in one" : "walking bass");
         else if (genre === "blues") tags.push(band.feel === "quarters" ? "shuffle, quarter-note bass" : "shuffle, boogie bass");
-        else if (g.jazz) tags.push(band.feel === "two" ? "2-feel" : "walking bass");
+        else if (g.jazz) tags.push(band.feel === "two" ? "2-feel" : (band.feel === "double" ? "double time" : "walking bass"));
         if (["buleria", "solea"].includes(genre)) tags.push("cajón and palmas");
         if (band.layers.guitar) tags.push(genre === "swing" ? "rhythm guitar" : "guitar");
         if (genre === "funk" && band.layers.keys) tags.push("clav");
@@ -3162,7 +3165,9 @@
         const isFill = barNumber % 8 === 0 && band.fill && !(g.jazz && band.feel === "two");
         band.fillBar = !!isFill;
         const half = (barNumber - 1) % 2;
-        let hits = band.groove.hits.filter(h => h[0] >= half * 16 && h[0] < half * 16 + 16).map(h => [h[0] - half * 16, h[1], h[2]]);
+        // double time: the whole 2-bar groove in one bar (the drummer plays twice as fast)
+        let hits = band.feel === "double" ? band.groove.hits.map(h => [h[0] / 2, h[1], h[2]])
+          : band.groove.hits.filter(h => h[0] >= half * 16 && h[0] < half * 16 + 16).map(h => [h[0] - half * 16, h[1], h[2]]);
         // while the song is low: no snare rolls, and the snare that is not on the backbeat softer
         if (band.intensity < 0.62) {
           let lastSnare = -9;
@@ -3262,14 +3267,58 @@
         }
         return cur;
       };
+      // bebop scales: the chord scale with one chromatic passing note, so that the chord tones
+      // fall on the beats (dominant: natural 7; major: #5; minor: natural 3)
+      function bebopScaleOf(cell) {
+        const iv = intervalsOf(cell).map(x => x % 12), has = x => iv.includes(x);
+        if (has(3) && has(6) && has(9) && !has(10)) return [0, 2, 3, 5, 6, 8, 9, 11];
+        if (has(3) && has(6)) return [0, 1, 3, 5, 6, 7, 8, 10];
+        if (has(3) && !has(4)) return [0, 2, 3, 4, 5, 7, 9, 10];
+        if (has(11) || (has(9) && !has(10))) return [0, 2, 4, 5, 7, 8, 9, 11];
+        return [0, 2, 4, 5, 7, 9, 10, 11];
+      }
+      function bebopNotes(cell) {
+        const sc = bebopScaleOf(cell), out = [];
+        for (let m = BASS_LO; m <= BASS_HI; m++) if (sc.includes(pcOf(m - cell.rootPitchClass))) out.push(m);
+        return out;
+      }
+      // eighth notes (double time): a bebop-scale line from a chord tone, turning at the edges of
+      // the range, with a chromatic approach to the next root on the last eighth
+      function bebopLine(cell, target, beats, prev) {
+        const notes = bebopNotes(cell), n = Math.round(beats * 2);
+        let start = nearestIn(cell.rootPitchClass, prev, BASS_LO + 3, BASS_HI - 3);
+        if (Math.random() < 0.35) start = nearestIn(pcOf(cell.rootPitchClass + third(cell)), prev, BASS_LO + 3, BASS_HI - 3);
+        let dir = start > (BASS_LO + BASS_HI) / 2 ? -1 : 1;
+        if (Math.random() < 0.3) dir = -dir;
+        const line = [start];
+        while (line.length < n - 1) {
+          const nx = stepFrom(notes, line[line.length - 1], dir);
+          if (nx == null || nx < BASS_LO + 1 || nx > BASS_HI - 1) {
+            // turn around with a skip to a chord tone
+            dir = -dir;
+            const last = line[line.length - 1];
+            const ct = [0, third(cell), fifth(cell), seventh(cell) % 12].map(x => nearestIn(pcOf(cell.rootPitchClass + x), last + dir * 4, BASS_LO, BASS_HI)).filter(x => Math.sign(x - last) === dir);
+            line.push(ct.length ? ct[0] : last + dir * 3);
+            continue;
+          }
+          line.push(nx);
+        }
+        const tgt = nearestIn(target.rootPitchClass, line[line.length - 1], BASS_LO + 1, BASS_HI - 1);
+        let last = tgt + (tgt > line[line.length - 1] ? -1 : 1);
+        if (last === line[line.length - 1]) last = tgt + (last > tgt ? -1 : 1);
+        line.push(last);
+        return line.map(x => clamp(x, BASS_LO, BASS_HI));
+      }
       // one chord of walking bass: root first, then a figure (scale run, arpeggio, run into the
       // next chord, descending line, enclosure…) and an approach note into the next root
-      const WALK_FIGURES = ["scaleUp", "scaleDown", "arpUp", "arpDown", "leadIn", "scaleUp", "leadIn", "enclose", "chromatic"];
+      const WALK_FIGURES = ["scaleUp", "scaleDown", "arpUp", "arpDown", "leadIn", "scaleUp", "leadIn", "enclose", "chromatic", "bebop", "bebop", "carry"];
       function walkSegment(cell, target, beats, prev) {
         const notes = scaleNotes(cell);
-        const pool = band.walkMood === "fill" ? ["leadIn", "leadIn", "scaleUp", "enclose"]
-          : band.walkMood === "busy" ? ["scaleUp", "scaleDown", "leadIn", "enclose", "chromatic", "chromatic"]
-          : band.walkMood === "calm" ? ["arpUp", "arpDown", "scaleUp", "scaleDown", "leadIn"] : WALK_FIGURES;
+        const early = genre === "waltz" && band.cycle < 2;
+        const pool = early ? ["arpUp", "arpDown", "leadIn"]
+          : band.walkMood === "fill" ? ["leadIn", "leadIn", "scaleUp", "enclose", "bebop"]
+          : band.walkMood === "busy" ? ["scaleUp", "scaleDown", "leadIn", "enclose", "chromatic", "bebop", "bebop", "carry"]
+          : band.walkMood === "calm" ? ["arpUp", "arpDown", "scaleUp", "scaleDown", "leadIn", "bebop"] : WALK_FIGURES;
         let fig = pick(pool.filter(f => f !== band.lastWalk).length ? pool.filter(f => f !== band.lastWalk) : pool);
         // the octave of the root follows the figure: room to go up, or room to come down
         const up = ["scaleUp", "arpUp", "chromatic"].includes(fig) || (fig === "leadIn" && Math.random() < 0.5);
@@ -3288,7 +3337,8 @@
         if (beats < 2) { band.lastWalk = "one"; return [root]; }
         if (beats === 3) {
           const tgt = tgtNear(root), dir = tgt >= root ? 1 : -1;
-          const mids = [stepFrom(notes, root, dir), stepFrom(notes, root, dir, 2), root + third(cell), root + fifth(cell)].filter(x => x != null && x >= BASS_LO && x <= BASS_HI && x !== root);
+          const early = genre === "waltz" && band.cycle < 2;
+          const mids = (early ? [root + third(cell), root + fifth(cell)] : [stepFrom(notes, root, dir), stepFrom(notes, root, dir, 2), root + third(cell), root + fifth(cell)]).filter(x => x != null && x >= BASS_LO && x <= BASS_HI && x !== root);
           const mid = mids.length ? pick(mids) : root + 7;
           let last = approach(mid);
           if (last === mid) last = tgt + (tgt > mid ? -1 : 1);
@@ -3302,6 +3352,46 @@
         }
         const th = root + third(cell), fi = root + fifth(cell), se = root + seventh(cell) - (seventh(cell) === 12 ? 2 : 0);
         let line = null;
+        // a scale run from the bar before goes on: start on the chord tone next in its direction
+        if (band.carry && beats === 4) {
+          const { dir, last } = band.carry;
+          band.carry = null;
+          const cts = [0, third(cell), fifth(cell), seventh(cell) % 12].map(x => nearestIn(pcOf(cell.rootPitchClass + x), last + dir * 2, BASS_LO + 2, BASS_HI - 2));
+          const startCt = cts.filter(x => Math.sign(x - last) === dir || x === last + dir).sort((a, b) => Math.abs(a - last) - Math.abs(b - last))[0];
+          const sc = bebopNotes(cell);
+          const a = startCt != null ? stepFrom(sc, startCt, dir) : null, b = a != null ? stepFrom(sc, a, dir) : null;
+          if (startCt != null && a != null && b != null && b > BASS_LO && b < BASS_HI) {
+            let lastN = approach(b);
+            if (lastN === b) lastN = tgtNear(b) + 1;
+            band.lastWalk = "carried";
+            return [startCt, a, b, lastN].map(x => clamp(x, BASS_LO, BASS_HI));
+          }
+        }
+        if (fig === "carry") {
+          // a scale run through the whole bar that goes on into the next one
+          const dir = root < (BASS_LO + BASS_HI) / 2 ? 1 : -1, sc = scaleNotes(cell);
+          const a = stepFrom(sc, root, dir), b = a && stepFrom(sc, a, dir), c = b && stepFrom(sc, b, dir);
+          if (c && c > BASS_LO + 2 && c < BASS_HI - 2) { band.carry = { dir, last: c }; band.lastWalk = fig; return [root, a, b, c]; }
+          fig = "scaleUp";
+        }
+        if (fig === "bebop") {
+          // bebop-scale figures: dominant down (R, 7, b7, 6), Dorian up into a fourth above
+          // (R, 2, b3, 3), major down (R, 7, 6, #5) into the fifth
+          const iv = intervalsOf(cell).map(x => x % 12), tgt = tgtNear(root);
+          const minor = iv.includes(3) && !iv.includes(4) && !iv.includes(6), dom = iv.includes(4) && iv.includes(10), maj = iv.includes(4) && iv.includes(11);
+          let f = null;
+          if (minor && pcOf(target.rootPitchClass - cell.rootPitchClass) === 5) f = [root, root + 2, root + 3, root + 4];
+          else if (dom) f = root - 3 >= BASS_LO ? [root, root - 1, root - 2, root - 3] : [root + 7, root + 6, root + 5, root + 4];
+          else if (maj) f = root - 4 >= BASS_LO ? [root, root - 1, root - 3, root - 4] : [root + 12, root + 11, root + 9, root + 8];
+          else if (minor) f = root - 5 >= BASS_LO ? [root, root - 2, root - 4, root - 5] : [root, root + 2, root + 3, root + 5];
+          if (f && f.every(x => x >= BASS_LO && x <= BASS_HI)) {
+            // the last note must lead somewhere: if it is far from the next root, an approach instead
+            if (Math.abs(f[3] - tgt) > 4 && Math.abs(f[3] - tgt - 12) > 4 && Math.abs(f[3] - tgt + 12) > 4) f[3] = approach(f[2]);
+            band.lastWalk = fig;
+            return f.map(x => clamp(x, BASS_LO, BASS_HI));
+          }
+          fig = "scaleDown";
+        }
         if (fig === "scaleUp") { const a = stepFrom(notes, root, 1), b = a && stepFrom(notes, a, 1); if (b) line = [root, a, b]; }
         else if (fig === "scaleDown") { const a = stepFrom(notes, root, -1), b = a && stepFrom(notes, a, -1); if (b) line = [root, a, b]; }
         else if (fig === "arpUp") line = [root, th, fi];
@@ -3332,7 +3422,10 @@
       function drumActivity() {
         const hits = band.barHits || [];
         const comp = hits.filter(h => [0, 1, 2, 9, 10, 11].includes(h[1]) && h[2] >= 35);
-        return { busy: comp.length, kicks: hits.filter(h => h[1] === 0 && h[2] >= 45).map(h => h[0]), fill: !!band.fillBar };
+        // a drummer filling every eighth (ride, hi-hat or snare on the "ands" too) is playing in double time
+        const eighths = new Set(hits.filter(h => [1, 3, 6, 7].includes(h[1]) && h[2] >= 30).map(h => Math.round(h[0] / 2)));
+        const doubled = band.feel === "double" || (eighths.size >= 8 && hits.length >= 18);
+        return { busy: comp.length, kicks: hits.filter(h => h[1] === 0 && h[2] >= 45).map(h => h[0]), fill: !!band.fillBar, doubled };
       }
       function walkBass(segments, next) {
         let prev = band.bassPrev;
@@ -3344,6 +3437,14 @@
           const target = si + 1 < segments.length ? segments[si + 1].cell : next;
           const last = si === segments.length - 1;
           band.walkMood = drums.fill && last ? "fill" : (busy > 0.6 ? "busy" : (busy < 0.2 ? "calm" : "normal"));
+          if (drums.doubled && beats >= 2) {
+            // the drums double: the bass goes to eighth notes, bebop-scale lines
+            const line8 = bebopLine(seg.cell, target, beats, prev);
+            line8.forEach((m, k) => bass(b0 + k / 2, m, 0.48, k % 2 ? 0.44 : 0.58 + Math.random() * 0.05));
+            prev = line8[line8.length - 1];
+            band.lastWalk = "eighths";
+            return;
+          }
           const line = walkSegment(seg.cell, target, beats, prev);
           line.forEach((m, k) => {
             const beatPos = (b0 + k) * 4;
@@ -3793,7 +3894,22 @@
         const BASS = [[[0, "R", 3, 0.82], [3, "5", 3, 0.7], [6, "7", 3, 0.75], [9, "5", 3, 0.7]],
           [[0, "R", 5, 0.82], [5, "5", 1, 0.58], [6, "R", 3, 0.78], [9, "A", 3, 0.72]],
           [[0, "R", 2, 0.82], [2, "R", 1, 0.58], [3, "5", 3, 0.72], [6, "O", 2, 0.78], [8, "7", 1, 0.62], [9, "5", 3, 0.72]]];
-        stepBass(BASS[(band.bassIdx || 0) % BASS.length], 2, segments, next, 0.9);
+        // the ostinato of the phrase, with something different in most bars: another chord tone,
+        // an octave, a run into the next chord, an anticipation, a rest
+        const base = BASS[(band.bassIdx || 0) % BASS.length].map(n => n.slice());
+        const bar = (barNumber - 1) % 4;
+        const vary = bar === 0 ? 0 : (0.45 + 0.4 * I);
+        const swaps = { "5": ["3", "O", "7"], "7": ["O", "5", "6"], "R": ["O", "5"], "O": ["7", "5"], "3": ["5", "R"] };
+        base.forEach((n, i) => { if (i > 0 && Math.random() < vary * 0.35 && swaps[n[1]]) n[1] = pick(swaps[n[1]]); });
+        const changes = next.rootPitchClass !== segments[segments.length - 1].cell.rootPitchClass;
+        if (Math.random() < vary * (changes ? 0.9 : 0.5)) {
+          // the last dotted beat becomes three eighths walking into the next root
+          const kept = base.filter(n => n[0] < 9);
+          if (kept.length) kept[kept.length - 1][2] = Math.min(kept[kept.length - 1][2], 9 - kept[kept.length - 1][0]);
+          base.length = 0; base.push(...kept, [9, "5", 1, 0.66], [10, "3", 1, 0.62], [11, "A", 1, 0.7]);
+        } else if (changes && Math.random() < 0.5) base.push([11, "N", 1, 0.72]);      // anticipate the next chord
+        if (bar === 3 && Math.random() < 0.3 * vary) base.splice(1, 1);               // leave a hole
+        stepBass(base, 2, segments, next, 0.9);
         if (I < 0.5) segments.forEach(sg => chordHitStep(sg.cell, sg.from, (sg.to - sg.from) * 0.95, 0.38, "compAnchor", 0.02));
         else [2, 5, 9].forEach(x => chordHitStep(chordAtStep(segments, e(x)), e(x), 3, 0.42));
       }
@@ -3978,28 +4094,47 @@
       let sampleBus = null;
       const VCSL = "Idiophones/Struck Idiophones/", VCSLM = "Membranophones/Struck Membranophones/";
       const SF = (name, volume) => ({ kind: "sf", name, volume });
+      // real recorded guitars and electric bass, note by note (tonejs-instruments by Nicholaus
+      // Brosowsky, CC BY 3.0): more natural than the General MIDI soundfont ones
+      const TJ_NOTES = {
+        "guitar-electric": ["C#2", "E2", "F#2", "A2", "C3", "D#3", "F#3", "A3", "C4", "D#4", "F#4", "A4", "C5", "D#5", "F#5", "A5", "C6"],
+        "guitar-acoustic": ["D2", "D#2", "E2", "F2", "F#2", "G2", "G#2", "A2", "A#2", "B2", "C3", "C#3", "D3", "D#3", "E3", "F3", "F#3", "G3", "G#3", "A3", "A#3", "B3", "C4", "C#4", "D4", "D#4", "E4", "F4", "F#4", "G4", "G#4", "A4", "A#4", "B4", "C5", "C#5", "D5"],
+        "guitar-nylon": ["B1", "D2", "E2", "F#2", "G#2", "A2", "B2", "C#3", "D3", "E3", "F#3", "G3", "A3", "B3", "C#4", "D#4", "E4", "F#4", "G#4", "A4", "B4", "C#5", "D5", "E5", "F#5", "G5", "G#5", "A5", "A#5"],
+        "bass-electric": ["C#1", "E1", "G1", "A#1", "C#2", "E2", "G2", "A#2", "C#3", "E3", "G3", "A#3", "C#4", "E4", "G4", "A#4"]
+      };
+      const TJ = (name, volume) => ({ kind: "tj", name, volume });
+      const NOTE_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+      const noteMidi = n => { const m = /^([A-G])(#?)(-?\d)$/.exec(n); return 12 * (+m[3] + 1) + NOTE_PC[m[1]] + (m[2] ? 1 : 0); };
+      function tjPreset(name) {
+        const notes = TJ_NOTES[name].map(n => ({ n, m: noteMidi(n) })).sort((a, b) => a.m - b.m);
+        const regions = notes.map((x, i) => ({
+          sample: x.n.replace("#", "s"), pitch: x.m,
+          keyRange: [i === 0 ? 0 : Math.floor((notes[i - 1].m + x.m) / 2) + 1, i === notes.length - 1 ? 127 : Math.floor((x.m + notes[i + 1].m) / 2)]
+        }));
+        return { samples: { baseUrl: `https://nbrosowsky.github.io/tonejs-instruments/samples/${name}/`, formats: ["ogg", "mp3"] }, defaults: { ampRelease: name.startsWith("bass") ? 0.12 : 0.25 }, groups: [{ regions }] };
+      }
       const SOUND_SETS = {
-        neosoul: { piano: SF("electric_piano_1", 96), bass: SF("electric_bass_finger", 112), guitar: SF("electric_guitar_clean", 82), guitarMuted: SF("electric_guitar_muted", 80), lead: SF("vibraphone", 80), strings: SF("string_ensemble_1", 66) },
-        soul: { piano: { kind: "ep", name: "WurlitzerEP200", volume: 100 }, bass: SF("electric_bass_finger", 112), guitar: SF("electric_guitar_clean", 84), guitarMuted: SF("electric_guitar_muted", 80), strings: SF("string_ensemble_1", 66), kit: "acoustic" },
-        funk: { piano: SF("clavinet", 84), bass: SF("electric_bass_finger", 115), guitar: SF("electric_guitar_clean", 82), guitarMuted: SF("electric_guitar_muted", 88), strings: SF("string_ensemble_1", 60), kit: "acoustic" },
-        swing: { piano: { kind: "grand", volume: 100 }, bass: { kind: "smolken", name: "Pizzicato", volume: 104 }, guitar: SF("electric_guitar_jazz", 84), strings: SF("string_ensemble_1", 64), kit: "jazz" },
-        bebop: { piano: { kind: "grand", volume: 100 }, bass: { kind: "smolken", name: "Pizzicato", volume: 104 }, guitar: SF("electric_guitar_jazz", 84), kit: "jazz" },
-        gospel: { piano: { kind: "grand", volume: 100 }, bass: SF("electric_bass_finger", 112), strings: SF("drawbar_organ", 70), kit: "acoustic" },
-        bossa: { piano: { kind: "grand", volume: 92 }, bass: SF("acoustic_bass", 112), guitar: SF("acoustic_guitar_nylon", 100), strings: SF("string_ensemble_1", 60), kit: "jazz" },
+        neosoul: { piano: SF("electric_piano_1", 96), bass: TJ("bass-electric", 112), guitar: TJ("guitar-electric", 82), lead: SF("vibraphone", 80), strings: SF("string_ensemble_1", 66) },
+        soul: { piano: { kind: "ep", name: "WurlitzerEP200", volume: 100 }, bass: TJ("bass-electric", 112), guitar: TJ("guitar-electric", 84), strings: SF("string_ensemble_1", 66), kit: "acoustic" },
+        funk: { piano: SF("clavinet", 84), bass: TJ("bass-electric", 115), guitar: TJ("guitar-electric", 82), strings: SF("string_ensemble_1", 60), kit: "acoustic" },
+        swing: { piano: { kind: "grand", volume: 100 }, bass: { kind: "smolken", name: "Pizzicato", volume: 104 }, guitar: TJ("guitar-acoustic", 84), strings: SF("string_ensemble_1", 64), kit: "jazz" },
+        bebop: { piano: { kind: "grand", volume: 100 }, bass: { kind: "smolken", name: "Pizzicato", volume: 104 }, guitar: TJ("guitar-acoustic", 84), kit: "jazz" },
+        gospel: { piano: { kind: "grand", volume: 100 }, bass: TJ("bass-electric", 112), strings: SF("drawbar_organ", 70), kit: "acoustic" },
+        bossa: { piano: { kind: "grand", volume: 92 }, bass: SF("acoustic_bass", 112), guitar: TJ("guitar-nylon", 100), strings: SF("string_ensemble_1", 60), kit: "jazz" },
         latin: { piano: { kind: "grand", volume: 100 }, bass: SF("acoustic_bass", 115), kit: "acoustic" },
-        flamenco: { piano: { kind: "grand", volume: 92 }, bass: SF("fretless_bass", 112), guitar: SF("acoustic_guitar_nylon", 106), kit: "acoustic" },
+        flamenco: { piano: { kind: "grand", volume: 92 }, bass: SF("fretless_bass", 112), guitar: TJ("guitar-nylon", 106), kit: "acoustic" },
         latinfusion: { piano: SF("electric_piano_1", 98), bass: SF("fretless_bass", 115), strings: SF("pad_2_warm", 58), kit: "acoustic" },
-        sambajazz: { piano: { kind: "grand", volume: 94 }, bass: SF("acoustic_bass", 112), guitar: SF("acoustic_guitar_nylon", 100), strings: SF("string_ensemble_1", 58), kit: "jazz" },
-        jazzfunk: { piano: SF("electric_piano_1", 100), bass: SF("electric_bass_finger", 115), guitar: SF("electric_guitar_clean", 80), guitarMuted: SF("electric_guitar_muted", 86), strings: SF("pad_2_warm", 58), kit: "acoustic" },
-        afrobeat: { piano: SF("electric_piano_1", 90), bass: SF("electric_bass_finger", 115), guitar: SF("electric_guitar_clean", 84), guitarMuted: SF("electric_guitar_muted", 92), strings: SF("drawbar_organ", 64), kit: "acoustic" },
-        nola: { piano: { kind: "grand", volume: 100 }, bass: SF("electric_bass_finger", 112), strings: SF("drawbar_organ", 60), kit: "acoustic" },
+        sambajazz: { piano: { kind: "grand", volume: 94 }, bass: SF("acoustic_bass", 112), guitar: TJ("guitar-nylon", 100), strings: SF("string_ensemble_1", 58), kit: "jazz" },
+        jazzfunk: { piano: SF("electric_piano_1", 100), bass: TJ("bass-electric", 115), guitar: TJ("guitar-electric", 80), strings: SF("pad_2_warm", 58), kit: "acoustic" },
+        afrobeat: { piano: SF("electric_piano_1", 90), bass: TJ("bass-electric", 115), guitar: TJ("guitar-electric", 84), strings: SF("drawbar_organ", 64), kit: "acoustic" },
+        nola: { piano: { kind: "grand", volume: 100 }, bass: TJ("bass-electric", 112), strings: SF("drawbar_organ", 60), kit: "acoustic" },
         waltz: { piano: { kind: "grand", volume: 100 }, bass: { kind: "smolken", name: "Pizzicato", volume: 104 }, kit: "jazz" },
-        blues: { piano: { kind: "grand", volume: 100 }, bass: SF("acoustic_bass", 110), guitar: SF("electric_guitar_clean", 84), strings: SF("drawbar_organ", 60), kit: "acoustic" },
+        blues: { piano: { kind: "grand", volume: 100 }, bass: SF("acoustic_bass", 110), guitar: TJ("guitar-electric", 84), strings: SF("drawbar_organ", 60), kit: "acoustic" },
         afro68: { piano: { kind: "grand", volume: 96 }, bass: SF("acoustic_bass", 112), kit: "afro" },
-        buleria: { piano: { kind: "grand", volume: 90 }, bass: SF("fretless_bass", 106), guitar: SF("acoustic_guitar_nylon", 106) },
-        solea: { piano: { kind: "grand", volume: 90 }, bass: SF("fretless_bass", 106), guitar: SF("acoustic_guitar_nylon", 106) },
-        jazzhiphop: { piano: SF("electric_piano_1", 100), bass: SF("electric_bass_finger", 112), strings: SF("pad_2_warm", 56) },
-        reggae: { piano: SF("electric_piano_1", 90), bass: SF("electric_bass_finger", 118), guitar: SF("electric_guitar_clean", 84), guitarMuted: SF("electric_guitar_muted", 86), strings: SF("drawbar_organ", 62), kit: "acoustic" },
+        buleria: { piano: { kind: "grand", volume: 90 }, bass: SF("fretless_bass", 106), guitar: TJ("guitar-nylon", 106) },
+        solea: { piano: { kind: "grand", volume: 90 }, bass: SF("fretless_bass", 106), guitar: TJ("guitar-nylon", 106) },
+        jazzhiphop: { piano: SF("electric_piano_1", 100), bass: TJ("bass-electric", 112), strings: SF("pad_2_warm", 56) },
+        reggae: { piano: SF("electric_piano_1", 90), bass: TJ("bass-electric", 118), guitar: TJ("guitar-electric", 84), strings: SF("drawbar_organ", 62), kit: "acoustic" },
         ballad: { piano: { kind: "grand", volume: 96 }, bass: { kind: "smolken", name: "Pizzicato", volume: 104 }, strings: SF("string_ensemble_1", 62), kit: "jazz" }
       };
       const KIT_PIECES = {
@@ -4025,6 +4160,11 @@
         else if (spec.kind === "grand") inst = lib.SplendidGrandPiano(audioContext, { ...opts, notesToLoad: { notes: Array.from({ length: 20 }, (_, i) => 31 + i * 3), velocityRange: [20, 110] } });
         else if (spec.kind === "ep") inst = lib.ElectricPiano(audioContext, { ...opts, instrument: spec.name });
         else if (spec.kind === "smolken") inst = lib.Smolken(audioContext, { ...opts, instrument: spec.name });
+        else if (spec.kind === "tj") {
+          // these recordings are quieter than the soundfonts: about +5 dB to sit with the rest
+          const lift = audioContext.createGain(); lift.gain.value = 1.8; lift.connect(opts.destination);
+          inst = lib.Sampler(audioContext, { ...opts, destination: lift, preset: tjPreset(spec.name) });
+        }
         else if (spec.kind === "vcsl") inst = lib.Versilian(audioContext, { ...opts, instrument: spec.path, notesToLoad: { notes: spec.notes } });
         sampleCache[k] = inst;
         return inst;
@@ -4068,13 +4208,13 @@
         await Promise.race([all, timeout]);
         return true;
       }
-      function playSampled(part, midi, time, velocity, duration) {
+      function playSampled(part, midi, time, velocity, duration, extra) {
         if (soundMode !== "samples" || samplesReadyFor !== genre) return false;
         const inst = sampledParts[part];
         if (!inst) return false;
         // above 100 % the mixer raises the channel's gain instead of the velocity
         const boost = Math.max(1, mixLevel(part === "guitarMuted" ? "guitar" : part));
-        inst.start({ note: Math.round(midi), velocity: Math.round(clamp(velocity / boost, 0.02, 1) * 127), time, duration: Math.max(0.04, duration) });
+        inst.start(Object.assign({ note: Math.round(midi), velocity: Math.round(clamp(velocity / boost, 0.02, 1) * 127), time, duration: Math.max(0.04, duration) }, extra || {}));
         return true;
       }
       // ---- mixer: one level per instrument (0-150 %), remembered ----
@@ -4082,7 +4222,7 @@
       const mix = Object.assign({}, store.get("mix", {}));
       const mixLevel = part => (typeof mix[part] === "number" ? mix[part] : 1);
       // some styles are sparse (a guitar and a cajón): their level is raised to match the others
-      const GENRE_GAIN = { buleria: 1.85, solea: 1.95, afro68: 1.7, blues: 1.5, waltz: 1.05, flamenco: 1.35, latinfusion: 1.3, sambajazz: 1.2 };
+      const GENRE_GAIN = { reggae: 1.3, funk: 1.15, bossa: 1.15, buleria: 1.85, solea: 1.95, afro68: 1.7, blues: 1.5, waltz: 1.05, flamenco: 1.35, latinfusion: 1.3, sambajazz: 1.2 };
       const mixVel = (part, velocity) => velocity * mixLevel(part) * (genre !== "neosoul" && GENRE_GAIN[genre] ? GENRE_GAIN[genre] : 1);
       const channelBus = {};
       function busFor(channel) {
