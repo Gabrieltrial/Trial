@@ -71,6 +71,12 @@
   .chip input { width: 100%; background: transparent; border: 0; text-align: center; font: inherit; color: inherit; outline: none; }
   .next { background: #1b1822; border: 1px solid var(--line); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; opacity: .85; }
   .next .keyname { font-size: 30px; color: #d9cfe8; }
+  .next .keyname.editable { cursor: text; border-radius: 8px; }
+  .next .keyname.editable:hover { outline: 1px dashed var(--gold); outline-offset: 2px; }
+  .next .keyname input { width: 100%; background: transparent; border: 0; border-bottom: 1px solid var(--gold); text-align: center; font: inherit; color: inherit; outline: none; padding: 0; }
+  .padnote { width: 100%; box-sizing: border-box; margin-top: 8px; min-height: 52px; resize: vertical; background: #14111a; color: #e9e2f3; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font: 15px/1.4 Kalam, system-ui, sans-serif; }
+  .padnote:focus { outline: none; border-color: var(--gold); }
+  .padnote:disabled { opacity: .4; }
   .next .chords { flex-wrap: wrap; padding-top: 10px; }
   .next .chip { font-size: 14px; padding: 6px 4px; flex: 1 1 40%; min-width: 0; border-radius: 8px; }
   /* lead sheet: 4 bars per line on a staff, handwritten jazz chord symbols */
@@ -188,11 +194,12 @@
           <div class="keyname" id="keyName">—</div>
           <div class="meta" id="meta">Tria un patró de la llista</div>
           <div class="sheet" id="chords"></div>
+          <textarea class="padnote" id="padNote" rows="2" placeholder="Text sota el pentagrama (es desa amb el patró)…" spellcheck="false" disabled></textarea>
           <div class="progress" id="progress"></div>
         </div>
         <div class="next">
           <div class="lbl">Després</div>
-          <div class="keyname" id="nextKey">—</div>
+          <div class="keyname" id="nextKey" title="Clic per canviar la tonalitat que sonarà després">—</div>
           <div class="sheet small" id="nextChords"></div>
         </div>
       </div>
@@ -1933,6 +1940,7 @@ function renderIdle() {
   if (!p) {
     $('#keyName').textContent = '—'; $('#meta').textContent = patterns.length ? 'Tria un patró de la llista' : 'Encara no hi ha cap patró';
     $('#chords').innerHTML = ''; $('#nextKey').textContent = '—'; $('#nextChords').innerHTML = ''; $('#nowLbl').textContent = 'Tonalitat';
+    $('#nextKey').classList.remove('editable'); showPadNote(null);
     return;
   }
   ensureAI(p).then(ok => { if (ok) return; if (!p.bars) ensureBars(p); if (showNotes() && p.hasSax) ensureMelody(p); });   // without the networks: the classic way
@@ -1949,7 +1957,71 @@ function renderIdle() {
   if (renderIdle.lastSel !== p.id) { renderIdle.lastSel = p.id; $('#irealMatches').innerHTML = ''; guessIrealSong(); }
   leadSheet($('#chords'), p, step, { editable: true });
   $('#nextKey').textContent = '—'; $('#nextChords').innerHTML = '';
+  $('#nextKey').classList.remove('editable'); showPadNote(p);
 }
+
+// ---------- free text under the staff (saved with the pattern) ----------
+function showPadNote(p) {
+  const t = $('#padNote');
+  t.disabled = !p;
+  t.dataset.pid = p ? p.id : '';
+  if (document.activeElement !== t) t.value = p && p.text ? p.text : '';
+}
+$('#padNote').addEventListener('input', () => {
+  const t = $('#padNote'), id = t.dataset.pid, v = t.value;
+  clearTimeout(t._tm);
+  t._tm = setTimeout(() => { if (id) updatePattern(id, { text: v }); }, 400);
+});
+$('#padNote').addEventListener('blur', () => {
+  const t = $('#padNote'); clearTimeout(t._tm);
+  const id = t.dataset.pid; if (!id) return;
+  const q = readPatterns().find(x => x.id === id);
+  if (q && (q.text || '') !== t.value) updatePattern(id, { text: t.value });
+});
+
+// ---------- editable next key ----------
+// The key shown under "Després" can be typed over (written pitch, like the keys shown). It only
+// works while that key has not been queued for playback yet; the rest of the order is untouched.
+function setNextKey(step) {
+  const s = session; if (!s) return false;
+  const n = (s.lastK == null ? 0 : s.lastK) + 1;
+  if (n >= s.keys.length) return false;
+  const first = s.plan.indexOf(n);
+  if (first >= 0 && s.scheduled > first) return false;
+  s.keys[n] = step;
+  ensureKey(n);
+  s.lastHi = -1;                       // redraw "Després" with the new key
+  return true;
+}
+function editNextKey() {
+  const s = session, el = $('#nextKey');
+  if (!s || !el.classList.contains('editable') || el.querySelector('input')) return;
+  const old = el.textContent;
+  el.textContent = '';
+  const inp = document.createElement('input');
+  inp.value = old; el.append(inp); inp.focus(); inp.select();
+  let closed = false;
+  const done = save => {
+    if (closed) return; closed = true;
+    const m = /^\s*([A-Ga-g])([#b♯♭]?)/.exec(inp.value);
+    if (session) el.textContent = old;
+    if (save && session && inp.value.trim() && inp.value.trim() !== old) {
+      if (!m) setStatus('No he entès la tonalitat "' + inp.value + '" (exemples: Eb, F#, Ab).');
+      else {
+        let w = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[m[1].toUpperCase()];
+        if (m[2] === '#' || m[2] === '♯') w++;
+        if (m[2] === 'b' || m[2] === '♭') w--;
+        w = mod12(w);
+        const flat = m[2] ? (m[2] === 'b' || m[2] === '♭') : null;
+        if (!setNextKey({ pc: mod12(w - inst()), flat: ENHARMONIC.includes(w) ? flat : null })) setStatus('Aquesta tonalitat ja està en cua: canvia la següent.');
+      }
+    }
+    if (session) session.lastHi = -1;      // the animation loop redraws it
+  };
+  inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); };
+  inp.onblur = () => done(true);
+}
+$('#nextKey').onclick = editNextKey;
 
 // ---------- offline transposition (worker running the Practice Player engine) ----------
 function worker() {
@@ -2215,8 +2287,12 @@ function tick() {
     $('#meta').textContent = 'Ordre: ' + ORDERS[s.order] + ' · repetició ' + rep + ' de ' + s.reps;
     leadSheet($('#chords'), p, step, { at });
     const nk = s.keys[k + 1];
-    if (nk) { $('#nextKey').textContent = keyLabel(nk, p.key.minor); leadSheet($('#nextChords'), p, nk, { small: true }); }
-    else { $('#nextKey').textContent = 'Fi'; $('#nextChords').innerHTML = ''; }
+    const nkEl = $('#nextKey');
+    if (nk) {
+      if (!nkEl.querySelector('input')) nkEl.textContent = keyLabel(nk, p.key.minor);
+      nkEl.classList.add('editable');
+      leadSheet($('#nextChords'), p, nk, { small: true });
+    } else { nkEl.textContent = 'Fi'; nkEl.classList.remove('editable'); $('#nextChords').innerHTML = ''; }
     renderProgress(k);
   }
 }
