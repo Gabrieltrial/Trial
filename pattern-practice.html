@@ -153,6 +153,7 @@
   input[type=range] { accent-color: var(--gold); }
   .row { display: flex; gap: 10px; align-items: center; }
   #startBtn { flex: 1; min-height: 56px; border-radius: 14px; border: 1px solid #d9a74f; background: linear-gradient(180deg, #a77b35, #7c5a24); font-size: 18px; font-weight: 700; }
+  #restartBtn { min-height: 56px; border-radius: 14px; padding: 0 16px; font-size: 14px; }
   #startBtn.stop { background: linear-gradient(180deg, #8a6a3a, #5d4522); }
   #startBtn:disabled { opacity: .45; cursor: default; }
   #status { color: var(--muted); min-height: 20px; text-align: center; }
@@ -208,6 +209,7 @@
     <div class="card">
       <div class="row" style="margin-bottom:14px">
         <button id="startBtn" disabled>Start</button>
+        <button id="restartBtn" hidden title="Torna a començar des de la primera tonalitat">Des del principi</button>
       </div>
       <div class="ctl">
         <label>Tonalitat original del patró
@@ -1181,6 +1183,7 @@ let patterns = readPatterns();
 let sel = store.get('pat-sel', null);
 let ctx = null, harmGain = null, drumGain = null, saxGain = null;
 let session = null;          // running practice
+let resume = null;           // where the last practice was stopped (to continue from there)
 const cache = new Map();     // `${id}|${shift}|${tempo}|harm|drums` -> {L,R} (AudioBuffer later)
 let renderWorker = null, renderSeq = 0;
 const pending = new Map();
@@ -1344,7 +1347,7 @@ function leadSheet(box, p, step, opts = {}) {
     // one octave choice per pattern (from the original key) so it does not jump between keys
     const base = mel.map(n => n.midi + instOff).sort((x, y) => x - y)[mel.length >> 1] || 71;
     let oct = 0; while (base + oct > 81) oct -= 12; while (base + oct < 62) oct += 12;
-    sig = keySignature(keyW, p.key.minor, flat);
+    sig = null;                                   // no key signature: every accidental is written on its note
     wr = mel.map(n => { const m = n.midi + shift + instOff + oct, nm = (flat ? FLAT : NOTE_SHARP)[mod12(m)];
       return { s: n.s, e: n.e, step: (Math.floor(m / 12) - 1) * 7 + 'CDEFGAB'.indexOf(nm[0]), letter: nm[0], acc: nm.slice(1) }; });
   }
@@ -1936,6 +1939,11 @@ function fillBars() {
 function renderIdle() {
   const p = current();
   $('#startBtn').disabled = !p;
+  if (!session) {
+    const can = canResume(p);
+    $('#startBtn').textContent = can ? 'Continua' : 'Start';
+    $('#restartBtn').hidden = !can;
+  }
   $('#progress').innerHTML = '';
   if (!p) {
     $('#keyName').textContent = '—'; $('#meta').textContent = patterns.length ? 'Tria un patró de la llista' : 'Encara no hi ha cap patró';
@@ -2192,9 +2200,10 @@ function getSynth(p, tag, shift, tempo) {
 }
 
 // ---------- practice session ----------
-async function start() {
+async function start(fromStart) {
   const p = current();
   if (!p) return;
+  if (fromStart) resume = null;
   if (!ctx) {
     ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'playback' });
     harmGain = ctx.createGain(); drumGain = ctx.createGain(); saxGain = ctx.createGain();
@@ -2210,20 +2219,29 @@ async function start() {
     if (p.hasSax) sax = await PatSync.audio(p.id, 'sax');
   } catch (e) { harm = null; }
   if (!harm) { setStatus('No trobo l\'àudio d\'aquest patró. Torna a desar-lo des del Practice Player (botó P).'); return; }
-  const orders = Object.keys(ORDERS), order = orders[Math.floor(Math.random() * orders.length)];
   const tempo = +$('#speed').value, reps = +$('#reps').value;
-  const keys = buildKeys(p.key.pc, order);
+  const rs = canResume(p) ? resume : null;      // continue where the last practice was stopped
+  const orders = Object.keys(ORDERS), order = rs ? rs.order : orders[Math.floor(Math.random() * orders.length)];
+  const keys = rs ? rs.keys : buildKeys(p.key.pc, order);
   const synth = $('#accomp').value === 'synth';
   session = { p, harm, drums, sax, synth, tag: synth ? synthTag(p) : 'harm', keys, order, tempo, reps, sources: [], cycleDur: p.dur / tempo, plan: [], startAt: 0, scheduled: 0, timer: 0, raf: 0 };
   for (let k = 0; k < keys.length; k++) for (let r = 0; r < reps; r++) session.plan.push(k);
+  const ci0 = rs ? Math.min(rs.ci, session.plan.length - 1) : 0;
+  session.ci0 = ci0; session.scheduled = ci0;
+  session.resumeOff = rs ? rs.frac * session.cycleDur : 0;       // start inside the loop, at the chord where it stopped
+  session.t0 = ci0 * session.cycleDur + session.resumeOff;
+  resume = null;
+  $('#restartBtn').hidden = true;
   $('#startBtn').textContent = 'Stop'; $('#startBtn').classList.add('stop');
   renderProgress();
   setStatus('Preparant la primera tonalitat…');
   // first two keys before starting, the rest while playing
-  await ensureKey(0); ensureKey(1);
+  const k0 = session.plan[ci0];
+  await ensureKey(k0); ensureKey(k0 + 1);
   if (!session) return;
-  session.startAt = ctx.currentTime + 0.25;
-  setStatus('Ordre de les tonalitats: ' + ORDERS[order] + ' · ' + keys.length + ' tonalitats');
+  session.startAt = ctx.currentTime + 0.25 - session.t0;
+  setStatus(rs ? 'Continuo a la tonalitat ' + (k0 + 1) + ' de ' + keys.length + ' · ' + ORDERS[order]
+               : 'Ordre de les tonalitats: ' + ORDERS[order] + ' · ' + keys.length + ' tonalitats');
   session.timer = setInterval(schedule, 120);
   schedule();
   session.raf = requestAnimationFrame(tick);
@@ -2241,7 +2259,8 @@ async function schedule() {
   s.busy = true;
   try {
     while (s.scheduled < s.plan.length) {
-      const at = s.startAt + s.scheduled * s.cycleDur;
+      const off = s.scheduled === s.ci0 ? s.resumeOff : 0;      // only the first loop starts in the middle
+      const at = s.startAt + s.scheduled * s.cycleDur + off;
       if (at > ctx.currentTime + 1.2) break;
       const k = s.plan[s.scheduled];
       const shift = shiftFor(s.keys[k].pc, s.p.key.pc);
@@ -2252,14 +2271,14 @@ async function schedule() {
       const xb = s.sax && $('#saxOn').checked && cache.has(xk) ? await cache.get(xk) : null;
       if (session !== s) return;
       if (!hb) { ensureKey(k); break; }
-      let when = s.startAt + s.scheduled * s.cycleDur;
+      let when = s.startAt + s.scheduled * s.cycleDur + off;
       if (when < ctx.currentTime + 0.02) {         // rendering was late: shift the rest of the plan
-        s.startAt += ctx.currentTime + 0.05 - when; when = s.startAt + s.scheduled * s.cycleDur;
+        s.startAt += ctx.currentTime + 0.05 - when; when = s.startAt + s.scheduled * s.cycleDur + off;
       }
       for (const [buf, gain] of [[hb, harmGain], [db, drumGain], [xb, saxGain]]) {
         if (!buf) continue;
         const src = ctx.createBufferSource(); src.buffer = buf; src.connect(gain);
-        src.start(when); src.stop(when + s.cycleDur + 0.01);
+        src.start(when, off); src.stop(when + s.cycleDur - off + 0.01);
         s.sources.push(src);
       }
       s.scheduled++;
@@ -2272,7 +2291,8 @@ async function schedule() {
 function tick() {
   const s = session; if (!s) return;
   s.raf = requestAnimationFrame(tick);
-  const el = ctx.currentTime - s.startAt;
+  let el = ctx.currentTime - s.startAt;
+  if (s.t0 > 0 && el < s.t0) el = s.t0;               // resumed: show the chord we continue from during the count-in
   const ci = Math.max(0, Math.min(s.plan.length - 1, Math.floor(el / s.cycleDur)));
   const k = s.plan[ci], step = s.keys[k], p = s.p;
   const posInLoop = el < 0 ? -1 : (el - ci * s.cycleDur) * s.tempo;
@@ -2304,12 +2324,27 @@ function renderProgress(k = -1) {
 }
 function finish() {
   const n = session ? session.keys.length : 0;
-  stop();
+  stop(false);
   setStatus('Fet! Has tocat el patró en ' + n + ' tonalitats.');
 }
-function stop() {
+// can the last practice be continued? (same pattern, same number of repetitions, same length and key)
+function canResume(p) {
+  const r = resume;
+  return !!(p && r && r.id === p.id && r.bars === (p.bars || 4) && r.keyPc === p.key.pc && r.reps === +$('#reps').value);
+}
+function stop(keep = true) {
   const s = session; if (!s) return;
   session = null;
+  resume = null;
+  if (keep) {                                   // remember the loop and the chord where it was stopped
+    const el = Math.max(s.t0 || 0, ctx.currentTime - s.startAt), cd = s.cycleDur;
+    if (s.scheduled > 0 && el < s.plan.length * cd) {
+      const ci = Math.max(0, Math.min(s.plan.length - 1, Math.floor(el / cd)));
+      const beats = (s.p.bars || 4) * 4, at = Math.min(beats - 0.001, (el - ci * cd) / cd * beats);
+      let beat = 0; for (const c of beatsOf(s.p)) if (c.beat <= at) beat = c.beat;
+      resume = { id: s.p.id, bars: s.p.bars || 4, keyPc: s.p.key.pc, reps: s.reps, order: s.order, keys: s.keys, ci, frac: beat / beats };
+    }
+  }
   clearInterval(s.timer); cancelAnimationFrame(s.raf);
   const now = ctx.currentTime;
   for (const src of s.sources) { try { src.stop(now + 0.02); } catch (e) {} }
@@ -2840,6 +2875,7 @@ $('#irealUndo').onclick = () => {
 
 // ---------- wiring ----------
 $('#startBtn').onclick = () => { if (session) stop(); else start(); };
+$('#restartBtn').onclick = () => { if (!session) start(true); };
 $('#harmVol').oninput = $('#drumVol').oninput = () => { applyVolumes(); store.set('pat-vol', [+$('#harmVol').value, +$('#drumVol').value]); };
 $('#speed').oninput = () => { $('#speedV').textContent = Math.round($('#speed').value * 100) + '%'; store.set('pat-speed', +$('#speed').value); };
 function setInst(v) {
