@@ -11,10 +11,10 @@ trap 'rm -rf "$TMP"' EXIT
 
 echo "1/4  Baixant els fitxers a $DIR ..."
 mkdir -p "$DIR" "$APPS"
-for f in mac/start-taller.sh mac/stop-taller.sh index.html practice-player-server.py; do
+for f in mac/start-taller.sh mac/stop-taller.sh mac/focus-taller.sh index.html practice-player-server.py; do
   curl -fsSL "$REPO/$f" -o "$DIR/$(basename "$f")"
 done
-chmod +x "$DIR/start-taller.sh" "$DIR/stop-taller.sh"
+chmod +x "$DIR/start-taller.sh" "$DIR/stop-taller.sh" "$DIR/focus-taller.sh"
 curl -fsSL "$REPO/mac/icon.png" -o "$TMP/icon.png"
 
 echo "2/4  Creant l'aplicació ..."
@@ -37,7 +37,12 @@ on startTaller()
 		display dialog "No s'ha pogut engegar el Taller musical:" & return & return & errMsg buttons {"D'acord"} default button 1 with icon caution
 		return
 	end try
-	open location "http://127.0.0.1:8765/"
+	-- Si el Taller musical ja és obert en una pestanya, hi va; si no, n'obre una de nova.
+	try
+		do shell script "/bin/bash " & quoted form of (folderPath & "focus-taller.sh")
+	on error
+		open location "http://127.0.0.1:8765/"
+	end try
 end startTaller
 
 on idle

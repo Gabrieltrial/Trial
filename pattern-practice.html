@@ -157,6 +157,9 @@
   #startBtn.stop { background: linear-gradient(180deg, #8a6a3a, #5d4522); }
   #startBtn:disabled { opacity: .45; cursor: default; }
   #status { color: var(--muted); min-height: 20px; text-align: center; }
+  #editCard canvas { width: 100%; height: 150px; display: block; border-radius: 10px; background: #14121a; border: 1px solid var(--line); cursor: crosshair; touch-action: none; }
+  #editCard .row { flex-wrap: wrap; margin-top: 10px; }
+  #editCard .row span.sel { color: var(--muted); font-size: 13px; min-width: 190px; }
   .hint { color: var(--muted); font-size: 12px; text-align: center; }
 
   @media (max-width: 860px) {
@@ -210,6 +213,7 @@
       <div class="row" style="margin-bottom:14px">
         <button id="startBtn" disabled>Start</button>
         <button id="restartBtn" hidden title="Torna a començar des de la primera tonalitat">Des del principi</button>
+        <button id="editBtn" disabled title="Selecciona un tros de l'àudio del patró i esborra'l">✂ Edita l'àudio</button>
       </div>
       <div class="ctl">
         <label>Tonalitat original del patró
@@ -253,6 +257,22 @@
         <label class="saxrow"><span><input type="checkbox" id="saxOn"> Saxo (es transporta amb l'acompanyament)</span>
           <input type="range" id="saxVol" min="0" max="1.5" step="0.01" value="1">
         </label>
+      </div>
+    </div>
+    <div class="card" id="editCard" hidden>
+      <div class="lbl" style="margin-bottom:10px">Edita l'àudio del patró <span class="hint" style="margin-left:8px">arrossega sobre l'ona per seleccionar un tros</span></div>
+      <canvas id="edWave" tabindex="0"></canvas>
+      <div class="row">
+        <button id="edPlay">▶ Escolta</button>
+        <label>Ajusta a <select id="edSnap">
+          <option value="bar">compassos</option>
+          <option value="beat">temps</option>
+          <option value="free">lliure</option>
+        </select></label>
+        <span class="sel" id="edInfo">Cap selecció</span>
+        <button id="edCut" disabled title="Esborra el tros seleccionat (tecla Supr)">Esborra la selecció</button>
+        <button id="edUndo" disabled>Desfés</button>
+        <button id="edClose">Tanca</button>
       </div>
     </div>
     <div class="card ireal">
@@ -1031,6 +1051,7 @@ const PAT_PARTS = ['harm', 'drums', 'sax'];
 const PatSync = (() => {
   let base = null, lastTry = 0, running = null;
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+  const dirty = () => { try { const a = JSON.parse(localStorage.getItem('pp-audio-dirty')); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
   const deleted = () => { try { const a = JSON.parse(localStorage.getItem(PAT_DEL_KEY)); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
   async function findBase() {
     if (base !== null) return base;
@@ -1077,11 +1098,13 @@ const PatSync = (() => {
       if (mj !== JSON.stringify(srv.filter(x => !dead.has(x.id)))) {
         await fetch(b + '/api/patterns/meta', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ patterns: merged }) });
       }
+      const dirtyIds = new Set(dirty());              // audio edited here: the copy on disk is old
       for (const x of merged) for (const part of PAT_PARTS) {
-        if ((files[x.id] || []).includes(part)) continue;
+        if ((files[x.id] || []).includes(part) && !dirtyIds.has(x.id)) continue;
         const a = await idb.get('pat:' + x.id + ':' + part).catch(() => null);
         if (a) await upload(b, x.id, part, a);
       }
+      if (dirtyIds.size) { try { localStorage.setItem('pp-audio-dirty', JSON.stringify(dirty().filter(id => !dirtyIds.has(id)))); } catch (e) {} }
       return true;
     } catch (e) {
       base = null;                     // the helper went away: look for it again later
@@ -1113,6 +1136,12 @@ const PatSync = (() => {
         idb.put('pat:' + id + ':' + part, a).catch(() => {});
         return a;
       } catch (e) { return null; }
+    },
+    // new audio for a pattern (after editing it): here now, and on disk at the next sync
+    async putAudio(id, part, a) {
+      await idb.put('pat:' + id + ':' + part, a);
+      const d = dirty(); if (!d.includes(id)) d.push(id);
+      try { localStorage.setItem('pp-audio-dirty', JSON.stringify(d)); } catch (e) {}
     },
     hasHelper: () => base !== null,
     base: () => base
@@ -1265,6 +1294,7 @@ function select(id) {
   if (session) stop();
   sel = id; store.set('pat-sel', id);
   renderLib(); renderIdle();
+  if (!$('#editCard').hidden) { const p = current(); if (p) edLoad(p); else edClose(); }
 }
 
 // ---------- key select ----------
@@ -1939,6 +1969,8 @@ function fillBars() {
 function renderIdle() {
   const p = current();
   $('#startBtn').disabled = !p;
+  $('#editBtn').disabled = !p;
+  if (!p && !$('#editCard').hidden) edClose();
   if (!session) {
     const can = canResume(p);
     $('#startBtn').textContent = can ? 'Continua' : 'Start';
@@ -2358,6 +2390,186 @@ function applyVolumes() {
   drumGain.gain.setTargetAtTime(+$('#drumVol').value, ctx.currentTime, 0.03);
   saxGain.gain.setTargetAtTime($('#saxOn').checked ? +$('#saxVol').value : 0, ctx.currentTime, 0.03);
 }
+
+
+// ---------- audio editor: select a piece of the pattern and delete it ----------
+// The chosen piece is removed from the accompaniment, the drums and the sax at once; the chords after it
+// move back, the bar count follows, and the analysis of the sax line is redone.
+const ed = { id: null, parts: null, sr: 44100, n: 0, sel: null, peaks: null, undo: [], ac: null, src: null, t0: 0, from: 0, to: 0, raf: 0 };
+const edDur = () => ed.n / ed.sr;
+async function edLoad(p) {
+  edStopPlay();
+  ed.id = p.id; ed.sel = null; ed.parts = null; ed.peaks = null;
+  const parts = {};
+  for (const k of PAT_PARTS) { if (k === 'sax' && !p.hasSax) continue; const a = await PatSync.audio(p.id, k); if (a) parts[k] = a; }
+  if (ed.id !== p.id) return;
+  const first = parts.harm || parts.drums || parts.sax;
+  if (!first) { $('#edInfo').textContent = 'No trobo l\'àudio d\'aquest patró.'; return; }
+  ed.parts = parts; ed.sr = first.sr || p.sr || 44100; ed.n = Math.max(...Object.values(parts).map(a => a.L.length));
+  edDraw();
+}
+function edPeaks(W) {
+  if (ed.peaks && ed.peaks.W === W) return ed.peaks;
+  const mn = new Float32Array(W), mx = new Float32Array(W), n = ed.n, list = Object.values(ed.parts);
+  let top = 1e-6;
+  for (let x = 0; x < W; x++) {
+    const i0 = Math.floor(x * n / W), i1 = Math.max(i0 + 1, Math.floor((x + 1) * n / W)), step = Math.max(1, Math.floor((i1 - i0) / 64));
+    let lo = 0, hi = 0;
+    for (let i = i0; i < i1; i += step) {
+      let v = 0;
+      for (const a of list) if (i < a.L.length) v += 0.5 * (a.L[i] + (a.R ? a.R[i] : a.L[i]));
+      if (v < lo) lo = v; if (v > hi) hi = v;
+    }
+    mn[x] = lo; mx[x] = hi; top = Math.max(top, -lo, hi);
+  }
+  return (ed.peaks = { W, mn, mx, top });
+}
+function edDraw(playT) {
+  const cv = $('#edWave'), p = current();
+  if (!cv || !p || !ed.parts || $('#editCard').hidden) return;
+  const dpr = window.devicePixelRatio || 1, W = Math.max(50, Math.round(cv.clientWidth * dpr)), H = Math.round(150 * dpr);
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; ed.peaks = null; }
+  const g = cv.getContext('2d'), pk = edPeaks(W), dur = edDur(), mid = H / 2;
+  g.clearRect(0, 0, W, H);
+  // beat / bar grid
+  const bars = p.bars || 4, per = p.dur ? p.dur : dur;
+  for (let b = 0; b <= bars * 4; b++) {
+    const x = Math.round(b * per / (bars * 4) / dur * W);
+    g.fillStyle = b % 4 === 0 ? 'rgba(255,255,255,.28)' : 'rgba(255,255,255,.09)';
+    g.fillRect(x, 0, Math.max(1, dpr * (b % 4 === 0 ? 1.3 : 1)), H);
+    if (b % 4 === 0 && b < bars * 4) { g.fillStyle = 'rgba(255,255,255,.45)'; g.font = (11 * dpr) + 'px system-ui'; g.fillText(String(b / 4 + 1), x + 4 * dpr, 13 * dpr); }
+  }
+  // selection under the wave
+  if (ed.sel) { g.fillStyle = 'rgba(217,167,79,.28)'; g.fillRect(ed.sel[0] / dur * W, 0, (ed.sel[1] - ed.sel[0]) / dur * W, H); }
+  g.fillStyle = '#c9b7ff';
+  for (let x = 0; x < W; x++) {
+    const y0 = mid - pk.mx[x] / pk.top * (mid - 4 * dpr), y1 = mid - pk.mn[x] / pk.top * (mid - 4 * dpr);
+    g.fillRect(x, y0, 1, Math.max(1, y1 - y0));
+  }
+  // chords
+  g.fillStyle = '#d9a74f'; g.font = 'bold ' + (12 * dpr) + 'px system-ui';
+  for (const c of p.chords || []) g.fillText(FLAT[c.root] + c.q, c.t / dur * W + 4 * dpr, H - 7 * dpr);
+  if (ed.sel) { g.fillStyle = '#d9a74f'; g.fillRect(ed.sel[0] / dur * W, 0, 2, H); g.fillRect(ed.sel[1] / dur * W - 2, 0, 2, H); }
+  if (playT != null) { g.fillStyle = '#fff'; g.fillRect(playT / dur * W, 0, 2 * dpr, H); }
+  const t = x => mmss(x) + '.' + String(Math.floor((x % 1) * 10));
+  $('#edInfo').textContent = ed.sel ? 'De ' + t(ed.sel[0]) + ' a ' + t(ed.sel[1]) + ' (' + (ed.sel[1] - ed.sel[0]).toFixed(1) + ' s de ' + dur.toFixed(1) + ' s)' : 'Cap selecció · ' + dur.toFixed(1) + ' s';
+  $('#edCut').disabled = !ed.sel;
+  $('#edUndo').disabled = !ed.undo.some(u => u.id === ed.id);
+}
+function edSnap(t) {
+  const p = current(), mode = $('#edSnap').value;
+  t = Math.max(0, Math.min(edDur(), t));
+  if (mode === 'free' || !p) return t;
+  const bars = p.bars || 4, unit = p.dur / (bars * 4) * (mode === 'bar' ? 4 : 1);
+  return Math.max(0, Math.min(edDur(), Math.round(t / unit) * unit));
+}
+(() => {
+  const cv = $('#edWave');
+  let x0 = null, moved = false;
+  const tAt = ev => { const r = cv.getBoundingClientRect(); return (ev.clientX - r.left) / r.width * edDur(); };
+  cv.addEventListener('pointerdown', ev => { if (!ed.parts) return; cv.setPointerCapture(ev.pointerId); x0 = tAt(ev); moved = false; cv.focus(); });
+  cv.addEventListener('pointermove', ev => {
+    if (x0 == null) return;
+    const t = tAt(ev); if (Math.abs(t - x0) > edDur() * 0.004) moved = true;
+    if (!moved) return;
+    const a = edSnap(Math.min(x0, t)), b = edSnap(Math.max(x0, t));
+    ed.sel = b - a > 0.02 ? [a, b] : null; edDraw();
+  });
+  cv.addEventListener('pointerup', () => { if (x0 != null && !moved) { ed.sel = null; edDraw(); } x0 = null; });
+  cv.addEventListener('keydown', ev => { if (ev.key === 'Delete' || ev.key === 'Backspace') { ev.preventDefault(); edCut(); } else if (ev.key === 'Escape') { ed.sel = null; edDraw(); } ev.stopPropagation(); });
+  window.addEventListener('resize', () => { ed.peaks = null; edDraw(); });
+})();
+// listen to the selection (or to everything)
+function edStopPlay() {
+  cancelAnimationFrame(ed.raf);
+  if (ed.src) { try { ed.src.onended = null; ed.src.stop(); } catch (e) {} ed.src = null; }
+  const b = $('#edPlay'); if (b) b.textContent = '▶ Escolta';
+}
+function edPlay() {
+  if (ed.src) { edStopPlay(); edDraw(); return; }
+  if (!ed.parts) return;
+  if (session) stop();
+  if (!ed.ac) ed.ac = new (window.AudioContext || window.webkitAudioContext)();
+  ed.ac.resume();
+  const buf = ed.ac.createBuffer(2, ed.n, ed.sr), L = buf.getChannelData(0), R = buf.getChannelData(1);
+  for (const a of Object.values(ed.parts)) for (let i = 0; i < a.L.length; i++) { L[i] += a.L[i]; R[i] += a.R ? a.R[i] : a.L[i]; }
+  const from = ed.sel ? ed.sel[0] : 0, to = ed.sel ? ed.sel[1] : edDur();
+  const src = ed.ac.createBufferSource(); src.buffer = buf; src.connect(ed.ac.destination);
+  const t0 = ed.ac.currentTime + 0.05; src.start(t0, from, to - from);
+  src.onended = () => { if (ed.src === src) { edStopPlay(); edDraw(); } };
+  ed.src = src; $('#edPlay').textContent = '■ Atura';
+  const tick = () => { if (ed.src !== src) return; edDraw(Math.min(to, from + Math.max(0, ed.ac.currentTime - t0))); ed.raf = requestAnimationFrame(tick); };
+  tick();
+}
+const edClip = (x, a, b) => Math.max(a, Math.min(b, x));
+// the audio without [a, b) seconds, with a very short fade on both sides of the join (no click)
+function edSplice(x, sr, a, b) {
+  const i0 = edClip(Math.round(a * sr), 0, x.length), i1 = edClip(Math.round(b * sr), i0, x.length);
+  const out = new Float32Array(x.length - (i1 - i0));
+  out.set(x.subarray(0, i0)); out.set(x.subarray(i1), i0);
+  if (i0 > 0 && i1 < x.length) {
+    const f = Math.min(Math.round(0.004 * sr), i0, x.length - i1);
+    for (let k = 0; k < f; k++) { out[i0 - 1 - k] *= k / f; out[i0 + k] *= k / f; }
+  }
+  return out;
+}
+function edClearCache(id) { for (const k of [...cache.keys()]) if (k.startsWith(id + '|')) cache.delete(k); }
+async function edStore(id, parts, patch) {
+  for (const [k, a] of Object.entries(parts)) await PatSync.putAudio(id, k, a);
+  edClearCache(id);
+  updatePattern(id, patch);
+}
+async function edCut() {
+  const p = current();
+  if (!p || p.id !== ed.id || !ed.sel || !ed.parts) return;
+  const dur = edDur(), a = edClip(ed.sel[0], 0, dur), b = edClip(ed.sel[1], 0, dur), cutLen = b - a;
+  if (cutLen < 0.02) return;
+  if (cutLen > dur - 0.2) { setStatus('No es pot esborrar tot l\'àudio del patró.'); return; }
+  edStopPlay(); if (session) stop();
+  const newParts = {};
+  for (const [k, x] of Object.entries(ed.parts)) { const sr = x.sr || ed.sr; newParts[k] = { sr, L: edSplice(x.L, sr, a, b), R: edSplice(x.R || x.L, sr, a, b) }; }
+  const newDur = dur - cutLen, oldBars = p.bars || 4, barDur = p.dur / oldBars;
+  const bars = Math.max(1, Math.min(16, Math.round(newDur / barDur)));
+  // chords: the ones inside the cut go away, the ones after it move back
+  const old = p.chords || [], chords = [];
+  old.forEach((c, i) => {
+    const next = i + 1 < old.length ? old[i + 1].t : dur;
+    if (c.t < a) chords.push(Object.assign({}, c));
+    else if (c.t >= b) chords.push(Object.assign({}, c, { t: +(c.t - cutLen).toFixed(3) }));
+    else if (next > b) chords.push(Object.assign({}, c, { t: +a.toFixed(3) }));     // a chord that goes on after the cut
+  });
+  if (!chords.length && old.length) chords.push(Object.assign({}, old[0], { t: 0 }));
+  chords.forEach((c, i) => { c.d = +((i + 1 < chords.length ? chords[i + 1].t : newDur) - c.t).toFixed(3); });
+  ed.undo.push({ id: p.id, parts: ed.parts, meta: { dur: p.dur, bars: p.bars, barsSet: p.barsSet, chords: p.chords, chordsEdited: p.chordsEdited, ai: p.ai, melody: p.melody } });
+  if (ed.undo.length > 12) ed.undo.shift();
+  await edStore(p.id, newParts, { dur: +newDur.toFixed(4), bars, barsSet: true, chords, chordsEdited: true, ai: undefined, melody: undefined });
+  syncNow();
+  setStatus('Esborrats ' + cutLen.toFixed(1) + ' s. El patró dura ara ' + newDur.toFixed(1) + ' s (' + bars + ' compassos).');
+  await edLoad(current()); renderIdle();
+}
+async function edUndo() {
+  const i = ed.undo.map(u => u.id).lastIndexOf(ed.id);
+  if (i < 0) return;
+  const [u] = ed.undo.splice(i, 1);
+  edStopPlay(); if (session) stop();
+  await edStore(u.id, u.parts, u.meta);
+  syncNow();
+  setStatus('Desfet.');
+  await edLoad(current()); renderIdle();
+}
+function edOpen() {
+  const p = current(); if (!p) return;
+  const card = $('#editCard');
+  if (!card.hidden) { edClose(); return; }
+  card.hidden = false; edLoad(p).then(() => card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+}
+function edClose() { edStopPlay(); $('#editCard').hidden = true; }
+$('#editBtn').onclick = edOpen;
+$('#edClose').onclick = edClose;
+$('#edPlay').onclick = edPlay;
+$('#edCut').onclick = edCut;
+$('#edUndo').onclick = edUndo;
+$('#edSnap').onchange = () => { ed.sel = null; edDraw(); };
 
 // ---------- export / import (backup, or to move the patterns to another computer) ----------
 function b64FromInt16(f32a, f32b) {

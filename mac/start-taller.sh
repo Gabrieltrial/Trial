@@ -12,7 +12,7 @@ ping() { curl -fs --max-time 2 "http://127.0.0.1:$PORT/api/ping" >/dev/null 2>&1
 if ping; then exit 0; fi
 
 # Versions més noves de GitHub (si no hi ha internet, fa servir les que ja hi ha).
-for f in index.html practice-player-server.py mac/start-taller.sh mac/stop-taller.sh; do
+for f in index.html practice-player-server.py mac/start-taller.sh mac/stop-taller.sh mac/focus-taller.sh; do
   local_name="$(basename "$f")"
   if curl -fsSL --max-time 30 "$REPO/$f" -o "$local_name.new" 2>/dev/null && [ -s "$local_name.new" ]; then
     mv "$local_name.new" "$local_name"
