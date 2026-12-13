@@ -90,6 +90,8 @@ canvas#wave{position:absolute;inset:0;width:100%;height:100%;cursor:pointer;touc
 #time{font-variant-numeric:tabular-nums;font-size:16px;min-width:170px}
 .keys{font-size:12px;color:var(--muted);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .transport select{padding:4px 6px;border-radius:7px}
+#cutBtn,#cutUndo{padding:3px 9px;min-width:0;margin-left:-4px}
+#cutBtn.on{background:var(--danger);border-color:var(--danger);color:#fff}
 button.toggle[aria-pressed=true]{background:var(--accent2);border-color:var(--accent2);color:#06201c;font-weight:650}
 button.toggle{min-width:46px;padding:3px 10px}
 
@@ -170,6 +172,7 @@ output{font-variant-numeric:tabular-nums;min-width:58px;text-align:right}
 
 <div class="transport">
   <button id="toStart" title="Back to start">⏮</button>
+  <button id="cutBtn" title="Edit: select a piece of the song and delete it">✂</button><button id="cutUndo" hidden title="Undo the last cut (Ctrl/Cmd+Z)">↶</button>
   <button id="playBtn" class="primary" style="min-width:112px">▶ Play</button>
   <span id="time">0:00.000 / 0:00.000</span>
   <label class="muted" for="nudge" title="Step used by the loop start/end arrows">Nudge</label>
@@ -1821,6 +1824,7 @@ function activateTrack(t) {
   post({ type: 'loop', enabled: false, start: 0, end: 0 });
   applyParams();
   restoreLoops(); computePeaks(); refreshTray(); refreshInfo(); refreshUI();
+  cutSel = null; paintCut();
   syncSax(); renderPl();
   loadLanes(t);
 }
@@ -1983,7 +1987,7 @@ async function plAdd() {
   let stored = true;
   if (!t.blobId) {
     const id = uid();
-    try { await idb.put(id, t.raw); t.blobId = id; } catch (e) { stored = false; }
+    try { await idb.put(id, await ensureRaw(t)); t.blobId = id; } catch (e) { stored = false; }
   }
   list.items.push({ name: t.name, duration: t.duration, blobId: t.blobId || null, src: t.src || null, state: snapshot() });
   writeLists(); renderPl();
@@ -2461,12 +2465,40 @@ function draw() {
     g.fillRect(x0, 0, 24 * dpr, 16 * dpr); g.fillStyle = '#111'; g.font = 'bold ' + (11 * dpr) + 'px system-ui'; g.textBaseline = 'top';
     g.fillText(String(i + 1), x0 + 6 * dpr, 2 * dpr);
   });
+  if (cutSel) {
+    const x0 = cutSel[0] / dur * w, x1 = cutSel[1] / dur * w;
+    g.fillStyle = 'rgba(224,96,90,.34)'; g.fillRect(x0, 0, Math.max(2, x1 - x0), h);
+    g.fillStyle = '#e0605a'; g.fillRect(x0, 0, 2 * dpr, h); g.fillRect(x1 - 2 * dpr, 0, 2 * dpr, h);
+  }
   const px = curSec / dur * w; g.fillStyle = '#fff'; g.fillRect(px - 1, 0, 2 * Math.max(1, dpr * 0.8), h);
   const lph = document.querySelectorAll('#laneList .ph');
   lph.forEach(e => { e.style.left = (curSec / dur * 100) + '%'; });
 }
 const xToSec = ev => { const r = canvas.getBoundingClientRect(); return clamp((ev.clientX - r.left) / r.width, 0, 1) * (audio ? audio.duration : 0); };
-canvas.addEventListener('pointerdown', ev => { if (audio) seekClick(xToSec(ev)); });
+canvas.addEventListener('pointerdown', ev => {
+  if (!audio) return;
+  if (!cutMode) { seekClick(xToSec(ev)); return; }
+  canvas.setPointerCapture(ev.pointerId);          // ✂ mode: dragging selects a piece instead of moving the playhead
+  const t = xToSec(ev), tol = 8 / canvas.getBoundingClientRect().width * audio.duration;
+  if (cutSel && Math.abs(t - cutSel[0]) < tol) cutDrag = { fixed: cutSel[1], moved: false };
+  else if (cutSel && Math.abs(t - cutSel[1]) < tol) cutDrag = { fixed: cutSel[0], moved: false };
+  else cutDrag = { fixed: t, moved: false, fresh: true, ev };
+});
+canvas.addEventListener('pointermove', ev => {
+  if (!cutDrag || !audio) return;
+  const t = xToSec(ev);
+  if (Math.abs(t - cutDrag.fixed) > audio.duration * 0.003) cutDrag.moved = true;
+  if (!cutDrag.moved) return;
+  const a = Math.min(cutDrag.fixed, t), b = Math.max(cutDrag.fixed, t);
+  cutSel = b - a > 0.01 ? [a, b] : null;
+  if (cutSel) setStatus('Selected ' + fmt(a) + ' – ' + fmt(b) + ' (' + (b - a).toFixed(2) + ' s). Press ✂ again or Delete to remove it.');
+  paintCut();
+});
+canvas.addEventListener('pointerup', ev => {
+  if (!cutDrag) return;
+  if (!cutDrag.moved && cutDrag.fresh) { cutSel = null; seekClick(xToSec(ev)); }     // a click only moves the playhead
+  cutDrag = null; paintCut();
+});
 function seekClick(t) {
   if (typeof mode === 'number') {
     const lp = loops[mode];
@@ -2990,6 +3022,116 @@ document.addEventListener('drop', e => { const f = [...e.dataTransfer.files]; if
     }
   });
 })();
+
+// ---------- editing the song: select a piece on the waveform and cut it out (✂) ----------
+// The piece is removed from the song and from everything that follows its time line: the separated
+// sax / backing, the extra tracks, the metronome beats and the loops. ↶ (or Ctrl/Cmd+Z) puts it back.
+let cutMode = false, cutSel = null, cutDrag = null;
+const cutUndoStack = [];
+function paintCut() {
+  const b = $('#cutBtn');
+  b.classList.toggle('on', cutMode);
+  b.title = !cutMode ? 'Edit: select a piece of the song and delete it'
+    : cutSel ? 'Delete the selected piece (Delete key)' : 'Drag on the waveform to select a piece. Click here or Esc to leave';
+  canvas.style.cursor = cutMode ? 'crosshair' : '';
+  $('#cutUndo').hidden = !cutUndoStack.some(s => s.t === audio);
+}
+function cutButton() {
+  if (!audio) return;
+  if (!cutMode) { cutMode = true; cutSel = null; setStatus('Drag on the waveform to select the piece to remove, then press ✂ again (or Delete). Esc to leave.'); }
+  else if (cutSel) { cutDelete(); return; }
+  else { cutMode = false; setStatus(''); }
+  paintCut();
+}
+// x without the samples [i0, i1), with a 4 ms fade on both sides of the join (no click)
+function cutSplice(x, i0, i1, sr) {
+  i0 = clamp(i0, 0, x.length); i1 = clamp(i1, i0, x.length);
+  const out = new Float32Array(x.length - (i1 - i0));
+  out.set(x.subarray(0, i0)); out.set(x.subarray(i1), i0);
+  if (i0 > 0 && i1 < x.length) {
+    const f = Math.min(Math.round(0.004 * sr), i0, x.length - i1);
+    for (let k = 0; k < f; k++) { out[i0 - 1 - k] *= k / f; out[i0 + k] *= k / f; }
+  }
+  return out;
+}
+function cutDelete() {
+  const t = audio;
+  if (!t || !cutSel) return;
+  const [a, b] = cutSel, len = b - a;
+  if (len < 0.01) return;
+  if (len > t.duration - 0.5) { setStatus('That would remove the whole song.', true); return; }
+  if (playing) pauseAll();
+  cancelSax();
+  const sr = t.buffer.sampleRate, n0 = t.buffer.length;
+  const i0 = clamp(Math.round(a * sr), 0, n0), i1 = clamp(Math.round(b * sr), i0, n0);
+  const snap = { t, at: a, buffer: t.buffer, duration: t.duration, sax: t.sax, back: t.back, raw: t.raw, blobId: t.blobId, src: t.src,
+    lanes: (t.lanes || []).map(l => Object.assign({}, l)), metro: t.metro ? JSON.parse(JSON.stringify(t.metro)) : null, loops: loops.map(l => Object.assign({}, l)) };
+  // the song
+  const nb = ctx.createBuffer(t.buffer.numberOfChannels, n0 - (i1 - i0), sr);
+  for (let c = 0; c < nb.numberOfChannels; c++) nb.copyToChannel(cutSplice(t.buffer.getChannelData(c), i0, i1, sr), c);
+  // the separated sax / backing (same length as the song)
+  const spl = o => { if (!o) return o; const r = Object.assign({}, o); for (const k of Object.keys(o)) if (o[k] instanceof Float32Array && o[k].length === n0) r[k] = cutSplice(o[k], i0, i1, sr); return r; };
+  t.sax = spl(t.sax); t.back = spl(t.back);
+  // extra tracks: they start at an offset of the song
+  const lanes = [];
+  for (const ln of t.lanes || []) {
+    const o = ln.offset;
+    if (o >= b) { lanes.push(Object.assign({}, ln, { offset: +(o - len).toFixed(4) })); continue; }
+    const j0 = Math.max(0, Math.round((a - o) * sr)), j1 = Math.max(0, Math.round((b - o) * sr));
+    if (j0 >= ln.L.length) { lanes.push(ln); continue; }                       // it ends before the cut
+    if (o >= a) {                                                              // it starts inside the cut: its beginning goes
+      if (j1 >= ln.L.length) continue;
+      lanes.push(Object.assign({}, ln, { offset: +a.toFixed(4), L: ln.L.slice(j1), R: ln.R ? ln.R.slice(j1) : ln.R }));
+    } else lanes.push(Object.assign({}, ln, { L: cutSplice(ln.L, j0, j1, sr), R: ln.R ? cutSplice(ln.R, j0, j1, sr) : ln.R }));
+  }
+  t.lanes = lanes;
+  // metronome beats found by the AI
+  if (t.metro) { const sh = arr => arr && arr.filter(x => x < a || x >= b).map(x => x >= b ? +(x - len).toFixed(3) : x); t.metro.beats = sh(t.metro.beats); t.metro.down = sh(t.metro.down); }
+  // loops
+  const mp = x => x <= a ? x : x >= b ? x - len : a;
+  loops.forEach(l => {
+    if (l.start != null) l.start = +mp(l.start).toFixed(3);
+    if (l.end != null) l.end = +mp(l.end).toFixed(3);
+    if (l.start != null && l.end != null && l.end - l.start < 0.05) { l.start = l.end = null; l.speed = 1; }
+  });
+  t.buffer = nb; t.duration = nb.duration;
+  t.raw = null; t.blobId = null; t.src = null;        // it is no longer the original file: "+" in a list stores this version
+  saveLoops(); if (t.metro) saveLanes(t);
+  cutUndoStack.push(snap); if (cutUndoStack.length > 8) cutUndoStack.shift();
+  cutSel = null;
+  activateTrack(t); seekTo(a);
+  setStatus('Removed ' + len.toFixed(2) + ' s. The song lasts ' + fmt(t.duration).slice(0, -4) + ' now. ↶ undoes it; "+" in a list stores this version.');
+}
+function cutUndo() {
+  const i = cutUndoStack.map(s => s.t).lastIndexOf(audio);
+  if (i < 0) return;
+  const [s] = cutUndoStack.splice(i, 1), t = s.t;
+  if (playing) pauseAll();
+  cancelSax();
+  Object.assign(t, { buffer: s.buffer, duration: s.duration, sax: s.sax, back: s.back, raw: s.raw, blobId: s.blobId, src: s.src, lanes: s.lanes, metro: s.metro });
+  loops.forEach((l, k) => Object.assign(l, s.loops[k]));
+  cutSel = null;
+  saveLoops(); if (t.metro) saveLanes(t);
+  activateTrack(t); seekTo(s.at);
+  setStatus('Cut undone.');
+}
+// the original file of a track that was edited does not exist any more: encode the edited audio (MP3, 320 kbps) when it is needed
+async function ensureRaw(t) {
+  if (t.raw) return t.raw;
+  setStatus('Encoding the edited song · 0%');
+  const src = await mp3Source(t);
+  t.raw = await encodeMp3(src, 320, p => setStatus('Encoding the edited song · ' + Math.round(p * 100) + '%'));
+  return t.raw;
+}
+$('#cutBtn').onclick = cutButton;
+$('#cutUndo').onclick = cutUndo;
+window.addEventListener('keydown', e => {
+  const tg = e.target, tag = tg.tagName;
+  if (tag === 'SELECT' || tag === 'TEXTAREA' || (tag === 'INPUT' && tg.type !== 'range')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && cutUndoStack.some(s => s.t === audio)) { e.preventDefault(); cutUndo(); }
+  else if (cutMode && cutSel && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); cutDelete(); }
+  else if (cutMode && e.key === 'Escape') { cutMode = false; cutSel = null; paintCut(); setStatus(''); }
+});
 // ---------- recording a track (microphone, or an audio interface when there is one) ----------
 const REC_PREF = 'pp-rec-input';
 const INTERFACE_RE = /usb|interface|scarlett|focusrite|clarett|umc|behringer|motu|apogee|audient|evo\b|steinberg|ur\d|presonus|studio ?live|universal audio|volt|apollo|rme|babyface|fireface|ssl ?\d|m-audio|native instruments|komplete|zoom (u|h)|tascam|roland|rubix|yamaha|arturia|minifuse|solid state|line ?6|ik multimedia|irig|shure mv|rode|blue yeti/i;
