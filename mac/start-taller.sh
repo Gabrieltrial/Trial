@@ -8,10 +8,8 @@ REPO="https://raw.githubusercontent.com/Gabrieltrial/Trial/main"
 
 ping() { curl -fs --max-time 2 "http://127.0.0.1:$PORT/api/ping" >/dev/null 2>&1; }
 
-# Ja funciona (per exemple, des de l'app o des de Taller_musical.command): no cal fer res més.
-if ping; then exit 0; fi
-
 # Versions més noves de GitHub (si no hi ha internet, fa servir les que ja hi ha).
+# Es baixen sempre, també si el servidor ja funciona: serveix els fitxers del disc, així una pàgina recarregada ja és la nova.
 for f in index.html practice-player-server.py mac/start-taller.sh mac/stop-taller.sh mac/focus-taller.sh; do
   local_name="$(basename "$f")"
   if curl -fsSL --max-time 30 "$REPO/$f" -o "$local_name.new" 2>/dev/null && [ -s "$local_name.new" ]; then
@@ -23,6 +21,9 @@ done
 for f in index.html practice-player-server.py; do
   if [ ! -f "$f" ]; then echo "No s'ha pogut baixar $f. Comprova la connexió a internet."; exit 1; fi
 done
+
+# Ja funciona (per exemple, des de l'app o des de Taller_musical.command): no cal fer res més.
+if ping; then exit 0; fi
 
 PY="$HOME/.practice-player-venv/bin/python"
 [ -x "$PY" ] || PY="$(command -v python3)"
