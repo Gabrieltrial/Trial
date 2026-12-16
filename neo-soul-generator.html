@@ -2955,6 +2955,7 @@
       const ODD = {
         fusion78: { unit: 2, groups: [2, 2, 3], kind: "fusion" },
         fusion54: { unit: 4, groups: [3, 2], kind: "fusion" },
+        fusion94: { unit: 4, groups: [4, 3, 2], kind: "fusion" },
         latin98: { unit: 2, groups: [2, 2, 2, 3], kind: "latin" },
         flam78: { unit: 2, groups: [2, 2, 3], kind: "flam" },
         flam118: { unit: 2, groups: [3, 3, 3, 2], kind: "flam" }
@@ -2971,6 +2972,8 @@
           day: oddDay("Dorian vamp i - IV9", [{ degree: 0, quality: "m9", bars: 2 }, { degree: 5, quality: "dom9", bars: 2 }]) },
         fusion54: { family: "amalgama", label: "5/4 Fusion", subtitle: "5/4 (3+2) \u00b7 piano vamp \u00b7 acoustic bass \u00b7 jazz drums", tempo: [110, 230, 160], meter: oddMeter("fusion54"), drums: "amalgama", bass: "amalgama", comp: "amalgama", jazz: false,
           day: oddDay("i - v vamp", [{ degree: 0, quality: "m9", bars: 2 }, { degree: 7, quality: "m7", bars: 2 }]) },
+        fusion94: { family: "amalgama", label: "9/4 Fusion", subtitle: "9/4 (4+3+2) \u00b7 Rhodes \u00b7 modal vamps \u00b7 jazz-fusion groove", tempo: [90, 200, 138], meter: oddMeter("fusion94"), drums: "amalgama", bass: "amalgama", comp: "amalgama", jazz: false,
+          day: oddDay("Modal vamp i - IV9", [{ degree: 0, quality: "m9", bars: 2 }, { degree: 5, quality: "dom9", bars: 2 }]) },
         latin98: { family: "amalgama", label: "9/8 Latin", subtitle: "9/8 (2+2+2+3, \u201cdanza\u201d) \u00b7 congas \u00b7 bell \u00b7 montuno Rhodes", tempo: [130, 260, 190], meter: oddMeter("latin98"), drums: "amalgama", bass: "amalgama", comp: "amalgama", jazz: false,
           day: oddDay("Montuno i - \u266dVII", [{ degree: 0, quality: "m7", bars: 2 }, { degree: 10, quality: "dom9", bars: 2 }]) },
         flam78: { family: "amalgama", label: "7/8 Flamenco fusion", subtitle: "7/8 (2+2+3) \u00b7 cajón \u00b7 palmas \u00b7 rasgueado \u00b7 Phrygian", tempo: [140, 260, 190], meter: oddMeter("flam78"), drums: "amalgama", bass: "amalgama", comp: "amalgama", jazz: false,
@@ -2978,7 +2981,7 @@
         flam118: { family: "amalgama", label: "11/8 Flamenco fusion", subtitle: "11/8 (3+3+3+2) \u00b7 cajón \u00b7 palmas \u00b7 rasgueado \u00b7 minor", tempo: [150, 280, 210], meter: oddMeter("flam118"), drums: "amalgama", bass: "amalgama", comp: "amalgama", jazz: false,
           day: oddDay("Minor i - \u266dVII - \u266dVI - V", [{ degree: 0, quality: "m9", bars: 1 }, { degree: 10, quality: "dom7", bars: 1 }, { degree: 8, quality: "maj7", bars: 1 }, { degree: 7, quality: "dom7b9", bars: 1 }]) }
       });
-      const AMALGAMA_ORDER = ["fusion78", "fusion54", "latin98", "flam78", "flam118"];
+      const AMALGAMA_ORDER = ["fusion78", "fusion54", "fusion94", "latin98", "flam78", "flam118"];
       const FUSION_ORDER = ["flamenco", "buleria", "solea", "latinfusion", "afro68", "sambajazz", "jazzfunk", "jazzhiphop", "afrobeat", "reggae", "nola"];
       const GENRE_ORDER = ["neosoul", "soul", "gospel", "funk", "blues", "swing", "bebop", "ballad", "waltz", "bossa", "latin", "fusion", "amalgama"];
       const store = {
@@ -3152,6 +3155,11 @@
           { name: "i - v vamp", cells: [C(0, "m9", 2), C(7, "m7", 2)] },
           { name: "Maj7(#11) - \u266dVII9", cells: [C(0, "maj7s11", 2), C(10, "dom9", 2)] },
           { name: "Minor ii-V-i", cells: [C(2, "m7b5", 1), C(7, "dom7b9", 1), C(0, "m9", 2)] }
+        ],
+        fusion94: [
+          { name: "Modal vamp i - IV9", cells: [C(0, "m9", 2), C(5, "dom9", 2)] },
+          { name: "i - \u266dIII - \u266dVII", cells: [C(0, "m11", 2), C(3, "maj7s11", 1), C(10, "dom9", 1)] },
+          { name: "Maj9 - vi - ii - V", cells: [C(0, "maj9", 1), C(9, "m9", 1), C(2, "m9", 1), C(7, "dom13", 1)] }
         ],
         latin98: [
           { name: "Montuno i - \u266dVII", cells: [C(0, "m7", 2), C(10, "dom9", 2)] },
@@ -4526,6 +4534,7 @@
         buleria: { piano: { kind: "grand", volume: 90 }, bass: SF("fretless_bass", 106), guitar: TJ("guitar-nylon", 106) },
         fusion78: { piano: SF("electric_piano_1", 98), bass: TJ("bass-electric", 112), guitar: TJ("guitar-electric", 80), kit: "acoustic" },
         fusion54: { piano: { kind: "grand", volume: 98 }, bass: SF("acoustic_bass", 112), kit: "jazz" },
+        fusion94: { piano: SF("electric_piano_1", 98), bass: TJ("bass-electric", 112), guitar: TJ("guitar-electric", 80), kit: "acoustic" },
         latin98: { piano: SF("electric_piano_1", 98), bass: SF("fretless_bass", 115), guitar: TJ("guitar-nylon", 100), kit: "afro", perc: true },
         flam78: { piano: { kind: "grand", volume: 90 }, bass: SF("fretless_bass", 106), guitar: TJ("guitar-nylon", 106) },
         flam118: { piano: { kind: "grand", volume: 90 }, bass: SF("fretless_bass", 106), guitar: TJ("guitar-nylon", 106) },
@@ -4644,7 +4653,7 @@
       const mix = Object.assign({}, store.get("mix", {}));
       const mixLevel = part => (typeof mix[part] === "number" ? mix[part] : 1);
       // some styles are sparse (a guitar and a cajón): their level is raised to match the others
-      const GENRE_GAIN = { reggae: 1.3, funk: 1.15, bossa: 1.15, buleria: 1.85, solea: 1.95, afro68: 1.7, blues: 1.5, waltz: 1.05, flamenco: 1.35, latinfusion: 1.3, sambajazz: 1.2, fusion78: 1.2, fusion54: 1.2, latin98: 1.5, flam78: 1.8, flam118: 1.8 };
+      const GENRE_GAIN = { reggae: 1.3, funk: 1.15, bossa: 1.15, buleria: 1.85, solea: 1.95, afro68: 1.7, blues: 1.5, waltz: 1.05, flamenco: 1.35, latinfusion: 1.3, sambajazz: 1.2, fusion78: 1.2, fusion54: 1.2, fusion94: 1.2, latin98: 1.5, flam78: 1.8, flam118: 1.8 };
       const mixVel = (part, velocity) => velocity * mixLevel(part) * (genre !== "neosoul" && GENRE_GAIN[genre] ? GENRE_GAIN[genre] : 1);
       const channelBus = {};
       function busFor(channel) {
@@ -4903,7 +4912,11 @@
         sub.innerHTML = "";
         const list = fam === "fusion" ? FUSION_ORDER : (fam === "amalgama" ? AMALGAMA_ORDER : null);
         sub.hidden = !list;
-        if (list) list.forEach(key => sub.appendChild(button(key, GENRES[key].label, key === genre, () => setGenre(key), "genre-btn sub")));
+        if (list) list.forEach(key => {
+          const b = button(key, GENRES[key].label, key === genre, () => setGenre(key), "genre-btn sub");
+          if (ODD[key]) { const sm = document.createElement("small"); sm.textContent = " " + ODD[key].groups.join("+"); sm.style.cssText = "font-size:0.7em;opacity:0.65"; b.appendChild(sm); }
+          sub.appendChild(b);
+        });
       }
       function applyTempoRange() {
         const [lo, hi, def] = GENRES[genre].tempo;
