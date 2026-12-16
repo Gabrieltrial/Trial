@@ -27,6 +27,7 @@ DOWNLOAD_LOCK = threading.Lock()
 # Pages opened from this helper send a heartbeat every 20 s and say "bye" when they close.
 # When the last one is gone, the helper stops (unless --keep-running).
 PAGES = {}                 # page id -> time of its last heartbeat
+PAGE_AGENT = {}            # page id -> browser (User-Agent) that sent it
 PAGES_LOCK = threading.Lock()
 PAGE_STATE = {"armed": False, "empty_since": None}
 BYE_GRACE = 8              # seconds to wait after the last page closes (a reload comes back sooner)
@@ -122,13 +123,41 @@ def search_all(query):
     return out
 
 
-def page_seen(page_id, alive):
+def page_seen(page_id, alive, agent=""):
     with PAGES_LOCK:
         if alive:
             PAGES[page_id] = time.monotonic()
+            PAGE_AGENT[page_id] = agent
             PAGE_STATE["armed"] = True
         else:
             PAGES.pop(page_id, None)
+            PAGE_AGENT.pop(page_id, None)
+
+
+def browser_of(agent):
+    """The browser that sent a request, from its User-Agent (used so the Mac app can bring it to the front)."""
+    if "Firefox/" in agent:
+        return "Firefox"
+    if "Edg/" in agent:
+        return "Edge"
+    if "OPR/" in agent:
+        return "Opera"
+    if "Chrome/" in agent or "Chromium/" in agent:
+        return "Chrome"
+    if "Safari/" in agent:
+        return "Safari"
+    return ""
+
+
+def open_pages():
+    """(how many pages of the Taller musical are open now, browser of the last one that beat)."""
+    with PAGES_LOCK:
+        now = time.monotonic()
+        live = [(seen, pid) for pid, seen in PAGES.items() if now - seen <= HEARTBEAT_TIMEOUT]
+        if not live:
+            return 0, ""
+        live.sort()
+        return len(live), browser_of(PAGE_AGENT.get(live[-1][1], ""))
 
 
 def watch_pages(server):
@@ -736,7 +765,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.rfile.read(length)
                 page_id = (urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id") or [""])[0][:64]
                 if page_id:
-                    page_seen(page_id, route == "/api/heartbeat")
+                    page_seen(page_id, route == "/api/heartbeat", self.headers.get("User-Agent", ""))
                 self.send_json(200, {"ok": True})
                 return
             if route == "/api/choose-folder":
@@ -885,7 +914,7 @@ class Handler(BaseHTTPRequestHandler):
             elif route in ("/api/heartbeat", "/api/bye"):
                 page_id = (query.get("id") or [""])[0][:64]
                 if page_id:
-                    page_seen(page_id, route == "/api/heartbeat")
+                    page_seen(page_id, route == "/api/heartbeat", self.headers.get("User-Agent", ""))
                 self.send_json(200, {"ok": True})
             elif route == "/api/progressions":
                 self.send_json(200, {"dir": str(PROGRESSION_DIR), "progressions": read_progressions()})
@@ -920,6 +949,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(data)
+            elif route == "/api/pages":
+                n, browser = open_pages()
+                self.send_json(200, {"open": n, "browser": browser})
             elif route == "/api/ping":
                 self.send_json(200, {"ok": True, "ytdlp": load_ytdlp() is not None, "ffmpeg": has_ffmpeg(), "demucs": has_demucs(), "analyze": analysis_tools()})
             elif route == "/api/sepstatus":

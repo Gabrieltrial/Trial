@@ -3126,12 +3126,21 @@
       const pick = list => list[rand(list.length)];
       const pcOf = n => ((n % 12) + 12) % 12;
 
+      // The default style of every genre: only the chord of the key of the day (its tonic chord, as the genre writes it)
+      function oneChordDay(g) {
+        const tonic = g.day.cells.find(c => c.degree === 0 && !c.parts) || g.day.cells.find(c => c.degree === 0);
+        return { name: "One chord, key of the day", keyOfDay: true, cells: [{ degree: 0, quality: tonic ? tonic.quality : "maj9", bars: 4 }] };
+      }
+      // does the genre's own "key of the day" progression have more than that one chord?
+      const dayHasMore = g => g.day.cells.length > 1 || !!g.day.cells[0].parts;
+
       function pickBandProgression() {
         const g = GENRES[genre], list = BAND_PROGRESSIONS[genre];
         let progression, root;
         const mine = selectedStyleIndex === -3 ? myChordsProgression(true) : null;
         if (mine) { progression = mine.progression; root = mine.root; }
-        else if (selectedStyleIndex === -2) { progression = g.day; root = dayKey.pc; }
+        else if (selectedStyleIndex === -2) { progression = oneChordDay(g); root = dayKey.pc; }       // default: one chord
+        else if (selectedStyleIndex === -4) { progression = g.day; root = dayKey.pc; }                // the genre's own progression of the day
         else {
           progression = selectedStyleIndex >= 0 && list[selectedStyleIndex] ? list[selectedStyleIndex] : pick(list);
           root = rand(12);
@@ -4831,9 +4840,18 @@
         const dayButton = document.createElement("button");
         dayButton.type = "button";
         dayButton.className = "pattern-item selected";
-        dayButton.textContent = isBand() ? GENRES[genre].day.name.replace(", key", " \u2014 key") : "One chord \u2014 key of the day";
+        dayButton.textContent = "One chord \u2014 key of the day";
         dayButton.dataset.index = "-2";
         patternListEl.appendChild(dayButton);
+
+        if (isBand() && dayHasMore(GENRES[genre])) {
+          const dayProgButton = document.createElement("button");
+          dayProgButton.type = "button";
+          dayProgButton.className = "pattern-item";
+          dayProgButton.textContent = GENRES[genre].day.name.replace(", key", " \u2014 key");
+          dayProgButton.dataset.index = "-4";
+          patternListEl.appendChild(dayProgButton);
+        }
 
         const mineButton = document.createElement("button");
         mineButton.type = "button";
