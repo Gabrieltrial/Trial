@@ -301,8 +301,75 @@ def has_demucs():
     return ai_python() is not None
 
 
+# Separated stems are kept on disk as MP3 (folder "separacions" next to the helper, one subfolder per
+# song), so separating the same audio again is instant. The key is the hash of the audio itself.
+SEP_CACHE_DIR = HERE / "separacions"
+SEP_STEMS = ("sax", "bass", "drums")
+
+
+def _mp3_rate(sr):
+    return sr if sr in (32000, 44100, 48000) else 44100
+
+
+def sep_cache_save(job_id, stems, channels, sr, length, keys):
+    if not has_ffmpeg():
+        return
+    from array import array
+    folder = SEP_CACHE_DIR / job_id
+    tmp = SEP_CACHE_DIR / (job_id + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True, exist_ok=True)
+    for name in SEP_STEMS:
+        planar = array("f")
+        planar.frombytes(stems[name][0])
+        if channels == 2:                       # planar -> interleaved
+            n = len(planar) // 2
+            inter = array("f", bytes(len(planar) * 4))
+            inter[0::2] = planar[:n]
+            inter[1::2] = planar[n:]
+            planar = inter
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(sr), "-ac", str(channels), "-i", "pipe:0",
+                        "-codec:a", "libmp3lame", "-q:a", "2", "-ar", str(_mp3_rate(sr)), str(tmp / (name + ".mp3"))],
+                       input=planar.tobytes(), check=True, capture_output=True, timeout=300)
+    (tmp / "info.json").write_text(json.dumps({"sr": sr, "channels": channels, "length": length, "keys": keys}), encoding="utf-8")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.replace(tmp, folder)
+
+
+def sep_cache_load(job_id, channels, sr, length):
+    folder = SEP_CACHE_DIR / job_id
+    if not has_ffmpeg() or not (folder / "info.json").exists():
+        return None
+    from array import array
+    try:
+        info = json.loads((folder / "info.json").read_text(encoding="utf-8"))
+        stems = {}
+        for name in SEP_STEMS:
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(folder / (name + ".mp3")), "-f", "f32le", "-ar", str(sr), "-ac", str(channels), "pipe:1"],
+                                 check=True, capture_output=True, timeout=300).stdout
+            inter = array("f")
+            inter.frombytes(raw)
+            frames = len(inter) // channels
+            if frames < length:
+                inter.extend(array("f", bytes((length - frames) * channels * 4)))
+            del inter[length * channels:]
+            if channels == 2:                   # interleaved -> planar
+                planar = array("f", inter[0::2])
+                planar.extend(inter[1::2])
+                inter = planar
+            stems[name] = (inter.tobytes(), channels)
+        return stems, info.get("keys")
+    except Exception:
+        return None
+
+
 def run_separation(job_id, pcm, sr, channels):
     job = SEP_JOBS[job_id]
+    length = len(pcm) // (2 * channels)
+    cached = sep_cache_load(job_id, channels, sr, length)
+    if cached:
+        job.update(stems=cached[0], keys=cached[1], progress=1.0, done=True)
+        return
     work = Path(tempfile.mkdtemp(prefix="pp-sep-"))
     try:
         with SEP_LOCK:
@@ -331,6 +398,10 @@ def run_separation(job_id, pcm, sr, channels):
         for name in ("sax", "bass", "drums"):
             stems[name] = ((work / (name + ".f32")).read_bytes(), channels)
         job.update(stems=stems, progress=1.0, done=True)
+        try:
+            sep_cache_save(job_id, stems, channels, sr, length, job.get("keys"))
+        except Exception:
+            shutil.rmtree(SEP_CACHE_DIR / (job_id + ".tmp"), ignore_errors=True)
     except Exception as exc:
         job.update(error=(str(exc).splitlines() or [exc.__class__.__name__])[0][:300], done=True)
     finally:
